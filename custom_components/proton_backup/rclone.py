@@ -195,6 +195,23 @@ class Rclone:
                 return
             raise
 
+    async def run_config_create(
+        self, name: str, backend: str, username: str, password: str
+    ) -> None:
+        """Create the remote non-interactively, with the password obscured on disk."""
+        await self._run(
+            "config",
+            "create",
+            name,
+            backend,
+            "user",
+            username,
+            "pass",
+            password,
+            "--obscure",
+            "--non-interactive",
+        )
+
     async def check_remote(self, remote: str) -> None:
         """Raise unless the remote exists and answers (used by the config flow)."""
         await self._run("lsd", "--max-depth", "1", remote)

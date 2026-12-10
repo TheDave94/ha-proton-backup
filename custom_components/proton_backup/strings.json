@@ -3,27 +3,24 @@
     "step": {
       "user": {
         "title": "Proton Drive backup location",
-        "description": "Paste the rclone config block that holds your already-authenticated `protondrive` remote (including its token). Home Assistant stores the token file at 0600 and never asks Proton for your password — an unattended login is answered with a CAPTCHA, which is why this step is out of band.",
+        "description": "Sign in to your Proton account. Home Assistant fetches a verified rclone binary itself, keeps your password obscured, and stores the resulting session - there is nothing else to install or paste.",
         "data": {
-          "remote": "rclone remote name",
-          "folder": "Folder in Proton Drive",
-          "rclone_conf": "rclone config content (with the Proton token)",
-          "rclone_bin": "rclone binary path (optional if already on disk)"
+          "username": "Proton address",
+          "password": "Password"
         },
         "data_description": {
-          "remote": "The name in square brackets in your rclone config, e.g. proton.",
-          "folder": "Where the archives go. Created on the first upload.",
-          "rclone_conf": "Output of `rclone config` for the protondrive remote, or `rclone config show proton`.",
-          "rclone_bin": "Leave empty to use .storage/proton_backup/rclone."
+          "username": "The Proton account that owns the Drive folder, for example you@proton.me.",
+          "password": "Used once to create the session. Stored obscured, never in clear."
         }
       }
     },
     "error": {
-      "cannot_connect": "The remote did not answer. Check the remote name and that the token is current.",
-      "cannot_write_token": "Could not write the token file into .storage/proton_backup."
+      "auth": "Proton rejected the sign-in: {detail}",
+      "captcha": "Proton answered with its abuse check, so a browser sign-in is required once: {detail}",
+      "binary": "Could not prepare rclone: {detail}"
     },
     "abort": {
-      "already_configured": "This Proton folder is already a backup location."
+      "already_configured": "This Proton account is already a backup location."
     }
   }
 }

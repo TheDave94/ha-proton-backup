@@ -38,6 +38,9 @@ CONF_RCLONE_BIN: Final = "rclone_bin"
 #: Transport selection. ``sidecar`` is the future-proof one (Proton's own open SDK behind a small
 #: HTTP service); ``rclone`` stays as the fallback because the SDK's session bootstrap is the one
 #: piece not yet verified. Flip DEFAULT_TRANSPORT once the sidecar runs.
+CONF_USERNAME: Final = "username"
+CONF_PASSWORD: Final = "password"
+
 CONF_TRANSPORT: Final = "transport"
 CONF_SIDECAR_URL: Final = "sidecar_url"
 CONF_SIDECAR_TOKEN: Final = "sidecar_token"
