@@ -1,0 +1,19 @@
+[project]
+name = "ha-proton-backup"
+version = "0.1.0"
+description = "Proton Drive as a direct Home Assistant backup location"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+readme = "README.md"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

@@ -1,0 +1,51 @@
+"""Proton Drive as a direct Home Assistant backup destination.
+
+Setup is deliberately trivial: the backup platform does the work, and this module only makes sure
+the token file and binary are usable and then tells Home Assistant's backup manager that the set of
+agents changed.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+
+from .backup import async_notify_agents_changed
+from .const import (
+    CONF_RCLONE_BIN,
+    CONF_RCLONE_CONF,
+    DOMAIN,
+    RCLONE_BIN_NAME,
+    RCLONE_CONF_NAME,
+    STORAGE_SUBDIR,
+)
+from .rclone import RcloneError, ensure_private_dir
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Validate the token file and binary once, then let the backup agent take over."""
+    base = Path(hass.config.path(STORAGE_SUBDIR))
+    ensure_private_dir(base)
+
+    conf = entry.data.get(CONF_RCLONE_CONF) or str(base / RCLONE_CONF_NAME)
+    binary = entry.data.get(CONF_RCLONE_BIN) or str(base / RCLONE_BIN_NAME)
+
+    for path, what in ((conf, "rclone token file"), (binary, "rclone binary")):
+        if not Path(path).exists():
+            _LOGGER.error("%s missing at %s", what, path)
+            return False
+
+    _LOGGER.debug("%s ready (conf=%s bin=%s)", DOMAIN, conf, binary)
+    async_notify_agents_changed(hass)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Forget the agent; nothing remote is touched, no backup is ever deleted on unload."""
+    async_notify_agents_changed(hass)
+    return True

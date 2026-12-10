@@ -1,0 +1,13 @@
+{
+  "name": "proton-backup-sidecar",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Owns the Proton Drive session for the ha-proton-backup Home Assistant integration, via Proton's own CLI",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "check": "node --check src/index.mjs && node --check src/cli.mjs"
+  },
+  "dependencies": {}
+}
