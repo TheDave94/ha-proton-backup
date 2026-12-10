@@ -67,6 +67,16 @@ step "python parses"
 python3 -m py_compile custom_components/proton_backup/*.py scripts/*.py tests/*.py || bad "py_compile"
 rm -rf custom_components/proton_backup/__pycache__ scripts/__pycache__ tests/__pycache__
 
+step "agent invariants (no Home Assistant needed)"
+if [ -f tests/test_backup_agent.py ]; then
+  out=$(python3 tests/test_backup_agent.py 2>&1)
+  rc=$?
+  printf '%s\n' "$out" | tail -2
+  [ "$rc" -eq 0 ] || bad "agent invariants (exit $rc)"
+else
+  printf 'SKIP agent invariants: tests/test_backup_agent.py not in this tree\n'
+fi
+
 step "node parses"
 if command -v node >/dev/null 2>&1; then
   for f in sidecar/src/*.mjs; do

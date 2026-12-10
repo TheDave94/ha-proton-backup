@@ -33,6 +33,7 @@ jobs:
       - run: pip install -r requirements_test.txt
       - run: python3 -m ruff check .
       - run: python3 -m pytest tests -q
+      - run: python3 tests/test_backup_agent.py
       - run: scripts/pre_publication_check.sh
       - run: scripts/pre_publication_check.sh --committed
       - run: scripts/sync_manifest_urls.py --check
