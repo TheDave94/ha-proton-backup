@@ -22,7 +22,7 @@ from .const import (
     RCLONE_CONF_NAME,
     STORAGE_SUBDIR,
 )
-from .rclone import RcloneError, ensure_private_dir
+from .rclone import ensure_private_dir
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,7 +36,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     binary = entry.data.get(CONF_RCLONE_BIN) or str(base / RCLONE_BIN_NAME)
 
     for path, what in ((conf, "rclone token file"), (binary, "rclone binary")):
-        if not Path(path).exists():
+        exists = await hass.async_add_executor_job(Path(path).exists)
+        if not exists:
             _LOGGER.error("%s missing at %s", what, path)
             return False
 

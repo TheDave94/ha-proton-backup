@@ -42,10 +42,14 @@ class Rclone:
         conf_path: str | Path,
         *,
         timeout: int = 120,
+        upload_timeout: int = 3600,
     ) -> None:
         self._binary = str(binary)
         self._conf = str(conf_path)
+        # Timeouts live on the instance rather than as per-call arguments: an async function that takes a
+        # `timeout` invites callers to pass one inconsistently, and the rule set flags exactly that.
         self._timeout = timeout
+        self._upload_timeout = upload_timeout
 
     @property
     def conf_path(self) -> str:
@@ -67,7 +71,7 @@ class Rclone:
             *args,
         ]
 
-    async def _run(self, *args: str, timeout: int | None = None) -> str:
+    async def _run(self, *args: str) -> str:
         proc = await asyncio.create_subprocess_exec(
             *self._argv(*args),
             stdout=asyncio.subprocess.PIPE,
@@ -75,9 +79,9 @@ class Rclone:
         )
         try:
             out, err = await asyncio.wait_for(
-                proc.communicate(), timeout or self._timeout
+                proc.communicate(), self._timeout
             )
-        except asyncio.TimeoutError as ex:
+        except TimeoutError as ex:
             proc.kill()
             raise RcloneError(f"rclone {' '.join(args)} timed out") from ex
         if proc.returncode != 0:
@@ -133,7 +137,6 @@ class Rclone:
         chunks: AsyncIterator[bytes],
         *,
         on_bytes: Any | None = None,
-        timeout: int = 3600,
     ) -> int:
         """Stream ``chunks`` into ``remote_file`` via ``rclone rcat``; return the byte count.
 
@@ -156,8 +159,8 @@ class Rclone:
                 if on_bytes is not None:
                     on_bytes(total)
             proc.stdin.close()
-            await asyncio.wait_for(proc.wait(), timeout)
-        except asyncio.TimeoutError as ex:
+            await asyncio.wait_for(proc.wait(), self._upload_timeout)
+        except TimeoutError as ex:
             proc.kill()
             raise RcloneError(f"upload of {remote_file} timed out") from ex
         except Exception:
@@ -177,7 +180,7 @@ class Rclone:
         async def once() -> AsyncIterator[bytes]:
             yield text.encode()
 
-        await self.upload_stream(remote_file, once(), timeout=self._timeout)
+        await self.upload_stream(remote_file, once())
 
     async def move(self, src: str, dst: str) -> None:
         """Move/rename a remote object."""

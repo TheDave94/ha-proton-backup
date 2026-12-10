@@ -35,13 +35,16 @@ from .const import (
     CONF_RCLONE_BIN,
     CONF_RCLONE_CONF,
     CONF_REMOTE,
+    CONF_SIDECAR_TOKEN,
+    CONF_SIDECAR_URL,
+    CONF_TRANSPORT,
     DEFAULT_FOLDER,
     DEFAULT_REMOTE,
+    DEFAULT_TRANSPORT,
     DOMAIN,
     METADATA_SUFFIX,
-    UPLOAD_TIMEOUT,
+    TRANSPORT_SIDECAR,
 )
-from .const import CONF_SIDECAR_TOKEN, CONF_SIDECAR_URL, CONF_TRANSPORT, DEFAULT_TRANSPORT, TRANSPORT_SIDECAR
 from .rclone import Rclone, RcloneError
 from .sidecar import Sidecar, SidecarError
 
@@ -155,7 +158,6 @@ class ProtonBackupAgent(BackupAgent):
                 filename,
                 await open_stream(),
                 on_bytes=lambda n: on_progress(bytes_uploaded=n),
-                timeout=UPLOAD_TIMEOUT,
             )
             await self._transport.write_text(
                 filename + METADATA_SUFFIX,
@@ -261,10 +263,8 @@ class _RcloneTransport:
     async def write_text(self, filename: str, text: str) -> None:
         await self._transport.write_text(self._remote(filename), text)
 
-    async def upload_stream(self, filename: str, chunks, *, on_bytes=None, timeout: int = UPLOAD_TIMEOUT) -> int:
-        return await self._transport.upload_stream(
-            self._remote(filename), chunks, on_bytes=on_bytes, timeout=timeout
-        )
+    async def upload_stream(self, filename: str, chunks, *, on_bytes=None) -> int:
+        return await self._transport.upload_stream(self._remote(filename), chunks, on_bytes=on_bytes)
 
     def stream(self, filename: str):
         return self._transport.stream(self._remote(filename))
@@ -292,7 +292,7 @@ class _SidecarTransport:
 
         await self._sidecar.upload(filename, once())
 
-    async def upload_stream(self, filename: str, chunks, *, on_bytes=None, timeout: int = UPLOAD_TIMEOUT) -> int:
+    async def upload_stream(self, filename: str, chunks, *, on_bytes=None) -> int:
         return await self._sidecar.upload(filename, chunks, on_bytes=on_bytes)
 
     def stream(self, filename: str):

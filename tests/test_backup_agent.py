@@ -127,7 +127,7 @@ class FakeTransport:
         self.calls.append(f"write_text:{filename}")
         self.files[filename] = text.encode()
 
-    async def upload_stream(self, filename, chunks, *, on_bytes=None, timeout=0):
+    async def upload_stream(self, filename, chunks, *, on_bytes=None):
         self.calls.append(f"upload:{filename}")
         if self.fail_upload:
             raise RuntimeError("upload exploded")
@@ -261,7 +261,7 @@ def main() -> int:
         try:
             asyncio.run(test(mod))
             print(f"PASS  {test.__name__}")
-        except Exception as exc:  # noqa: BLE001 - a test harness reports, it does not crash
+        except Exception as exc:
             failures += 1
             print(f"FAIL  {test.__name__}: {exc.__class__.__name__}: {exc}")
     print(f"\n{len(tests) - failures}/{len(tests)} passed")
