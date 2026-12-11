@@ -17,6 +17,7 @@ metadata, and ``async_list_backups`` must reconstruct :class:`AgentBackup` objec
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -43,6 +44,7 @@ from .const import (
     DEFAULT_TRANSPORT,
     DOMAIN,
     METADATA_SUFFIX,
+    TRANSPORT_CLI,
     TRANSPORT_SIDECAR,
 )
 from .rclone import Rclone, RcloneError
@@ -74,7 +76,15 @@ class ProtonBackupAgent(BackupAgent):
         base = Path(hass.config.path(".storage")) / DOMAIN
         # Two transports behind one filename-based interface, so the agent body below never knows
         # which one is in use: rclone (works today) or the Proton-SDK sidecar (the future-proof one).
-        if entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_SIDECAR:
+        if entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_CLI:
+            from .pcli import Cli
+
+            self._transport = _CliTransport(
+                Cli(base / "proton-drive", base),
+                folder or DEFAULT_FOLDER,
+                base / "spool",
+            )
+        elif entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_SIDECAR:
             from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
             self._transport = _SidecarTransport(
@@ -271,6 +281,66 @@ class _RcloneTransport:
 
     async def delete_file(self, filename: str) -> None:
         await self._transport.delete_file(self._remote(filename))
+
+
+class _CliTransport:
+    """Proton's CLI, addressed by bare filename. One install, no extra container."""
+
+    def __init__(self, cli, folder: str, spool: Path) -> None:
+        self._cli = cli
+        self._folder = f"/my-files/{folder}".rstrip("/")
+        self._spool = spool
+
+    async def list_files(self) -> list[dict[str, Any]]:
+        return [{"Name": f["name"]} for f in await self._cli.list_files(self._folder)]
+
+    async def read_text(self, filename: str) -> str:
+        path = self._spool / f"meta-{filename}"
+        await self._cli.download(f"{self._folder}/{filename}", path)
+        try:
+            return path.read_text()
+        finally:
+            path.unlink(missing_ok=True)
+
+    async def write_text(self, filename: str, text: str) -> None:
+        async def once():
+            yield text.encode()
+
+        await self.upload_stream(filename, once())
+
+    async def upload_stream(self, filename: str, chunks, *, on_bytes=None) -> int:
+        self._spool.mkdir(parents=True, exist_ok=True)
+        path = self._spool / filename
+        total = 0
+        fh = await asyncio.to_thread(open, path, "wb")
+        try:
+            async for chunk in chunks:
+                await asyncio.to_thread(fh.write, chunk)
+                total += len(chunk)
+                if on_bytes:
+                    on_bytes(total)
+        finally:
+            await asyncio.to_thread(fh.close)
+        try:
+            await self._cli.upload(path, self._folder)
+        finally:
+            path.unlink(missing_ok=True)
+        return total
+
+    def stream(self, filename: str):
+        async def gen():
+            self._spool.mkdir(parents=True, exist_ok=True)
+            path = self._spool / f"dl-{filename}"
+            await self._cli.download(f"{self._folder}/{filename}", path)
+            try:
+                yield path.read_bytes()
+            finally:
+                path.unlink(missing_ok=True)
+
+        return gen()
+
+    async def delete_file(self, filename: str) -> None:
+        await self._cli.delete(f"{self._folder}/{filename}")
 
 
 class _SidecarTransport:

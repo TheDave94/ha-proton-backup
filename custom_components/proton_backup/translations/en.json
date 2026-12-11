@@ -3,20 +3,17 @@
     "step": {
       "user": {
         "title": "Proton Drive backup location",
-        "description": "Open the Proton Drive Backup app, copy the pairing code from its panel and paste it here. The app holds your Proton session - Home Assistant stores only this code, never your Proton password.",
-        "data": {
-          "sidecar_token": "Pairing code"
-        },
-        "data_description": {
-          "sidecar_token": "Shown on the app's panel. Delete the app's /data/api_token to replace it."
-        }
+        "description": "Open this address in a browser and approve the sign-in for Proton Drive. Then press Submit.\n\n{url}\n\nProton has no app passwords, so this is its own sign-in page - your password is never entered into Home Assistant.\n\n{log}",
+        "data": {}
       }
     },
     "error": {
-      "pairing": "Could not pair with the app: {detail}"
+      "cli": "Could not prepare Proton's CLI: {detail}",
+      "no_url": "Proton did not print a sign-in address. See the output above.",
+      "login": "Proton has not confirmed the sign-in yet. Approve it in the browser, then Submit again."
     },
     "abort": {
-      "already_configured": "This app is already a backup location."
+      "already_configured": "This Proton account is already a backup location."
     }
   }
 }
