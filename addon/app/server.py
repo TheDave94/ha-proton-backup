@@ -41,7 +41,7 @@ KEEP_OTHER = int(os.environ.get("KEEP_OTHER", "3"))
 CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 
-LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None}
+LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": []}
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -136,7 +136,13 @@ def login_worker() -> None:
     seen_url = False
     assert proc.stdout is not None
     for line in proc.stdout:
-        match = re.search(r"https://\S+", line)
+        # Keep the CLI's own words: if its sign-in page is a URL we did not manage to capture, the operator
+        # can still copy it out of here rather than being told "waiting" forever.
+        log = LOGIN.setdefault("log", [])
+        if isinstance(log, list):
+            log.append(line.rstrip())
+            del log[:-20]
+        match = re.search(r"https?://\S+", line)
         if match and not seen_url:
             LOGIN.update({"url": match.group(0), "state": "awaiting-browser"})
             seen_url = True
@@ -186,7 +192,7 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
 <div class=card>
  <p>Backups in Proton: <b>{count}</b></p>
  {file_list}
- <form method=post action="{base}/backup"><button>Back up now</button></form>
+ <form method=post action="backup"><button>Back up now</button></form>
  <p class=muted>Home Assistant keeps its own schedule; this button is for the first copy and for proof.</p>
 </div>
 <div class=card>
@@ -197,23 +203,32 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
 </main>"""
 
 
+def name_for(item: dict) -> str:
+    """URL-safe file name for the per-file links (no quoting games inside the template)."""
+    return str(item["name"]).replace(" ", "%20")
+
+
 def render(message: str = "", base: str = "") -> bytes:
     authed = signed_in()
     files = proton_files() if authed else []
     listing = "".join(
         f"<li><code>{f['name']}</code> <span class=muted>{f['size']} B {f['modified']}</span> "
-        f"<a href=\"{base}/delete/{f['name']}\" onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
+        f"<a href=\"delete/{name_for(f)}\" onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
         for f in files
     )
     login_block = (
-        f"<form method=post action=\"{base}/login\"><button>Sign in to Proton</button></form>"
+        '<form method="post" action="login"><button>Sign in to Proton</button></form>'
     )
     if LOGIN["state"] == "awaiting-browser" and LOGIN["url"]:
         login_block = (
             f"<p>Open this address and approve the sign-in:</p><p><a href=\"{LOGIN['url']}\">{LOGIN['url']}</a></p>"
         )
     elif LOGIN["state"] in {"starting", "awaiting-browser"}:
-        login_block = "<p class=muted>waiting for Proton&rsquo;s sign-in page&hellip;</p>"
+        tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
+        login_block = (
+            "<p class=muted>waiting for Proton&rsquo;s sign-in page&hellip;</p>"
+            + (f"<pre>{tail}</pre>" if tail else "")
+        )
     return PAGE.format(
         base=base,
         state="signed in" if authed else LOGIN["state"],
@@ -264,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             # Deleting a copy in Proton only. A Home Assistant backup is never touched from here.
             cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
             self.send_response(303)
-            self.send_header("Location", f"{base}/" if base else "/")
+            self.send_header("Location", "./")
             self.end_headers()
             return
         return self._send(404, b"not found")
