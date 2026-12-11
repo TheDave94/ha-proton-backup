@@ -78,8 +78,11 @@ else
 fi
 
 step "node parses"
-if command -v node >/dev/null 2>&1; then
-  for f in sidecar/src/*.mjs; do
+node_files=$(ls sidecar/src/*.mjs 2>/dev/null || true)
+if [ -z "$node_files" ]; then
+  printf 'SKIP node: no Node code in this repository\n'
+elif command -v node >/dev/null 2>&1; then
+  for f in $node_files; do
     node --check "$f" || bad "node --check $f"
   done
 else

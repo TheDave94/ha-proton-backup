@@ -113,7 +113,7 @@ that deletes on its own is how people lose backups.
 
 `custom_components/proton_backup/backup.py` also keeps an rclone transport and an in-process CLI
 transport. Both are reachable only from entries created by older versions; the config flow today
-creates `transport: sidecar` entries exclusively, which is the app's HTTP contract. `sidecar/` in this
+creates `transport: sidecar` entries exclusively, which is the app's HTTP contract. the app in this
 repository is an earlier Node service around the same CLI: it listens on 8787 with different paths,
 is not probed by the pairing flow, and is not part of an install.
 

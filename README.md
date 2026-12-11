@@ -108,8 +108,8 @@ A working backup reports its agents without a failure, for example
 - **Never deletes a Home Assistant backup.** The app can remove its own uploaded copies from Proton;
   it has no route that touches Home Assistant's backups. Removing the integration entry leaves the
   copies in Proton alone.
-- **Does not use `sidecar/`.** That Node service is an earlier transport experiment; the pairing flow
-  looks for the app on port 8099 and will not pair with it.
+- **Nothing else to install.** The integration talks only to the app, on port 8099, and finds it by
+  itself; there is no third component, no rclone, no external service.
 
 ## Verify a copy
 
@@ -142,7 +142,6 @@ the address redacted.
 |---|---|
 | `addon/` | the Supervisor app: Proton's CLI, the session, the panel, the HTTP contract |
 | `custom_components/proton_backup/` | the Home Assistant integration: a `backup` platform with one agent per paired app |
-| `sidecar/` | an earlier transport experiment, a Node service around Proton's CLI; not on the install path |
 | `docs/ARCHITECTURE.md` | how the two pieces fit, what each owns, and where a failure surfaces |
 | `bin/verify.sh` | this repository's own gate, run by the land path and by CI |
 | `scripts/pre_publication_check.sh` | scans the working tree and the pushed tree for secrets before anything goes public |

@@ -11,7 +11,7 @@ place that speaks that protocol.
     DELETE /v1/files/{name}          -> {"ok": true}
 
 The contract is implemented by the app (`addon/app/server.py`) and by the Node sidecar in
-`sidecar/`; both are in this repository. Measured on the box: list, upload, download, delete and
+the app in `addon/`. Measured on the box: list, upload, download, delete and
 trash-based retention all work against the app.
 """
 
