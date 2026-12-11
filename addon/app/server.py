@@ -151,6 +151,7 @@ def login_worker() -> None:
         return
 
     seen_url = False
+    saw_success = False
     assert proc.stdout is not None
     for line in proc.stdout:
         # Keep the CLI's own words: if its sign-in page is a URL we did not manage to capture, the operator
@@ -166,17 +167,27 @@ def login_worker() -> None:
         # The CLI does not exit on success: it keeps event subscriptions running. Measured, not assumed -
         # `auth login` printed its URL and stayed alive, so the worker has to end it once Proton says yes.
         if "Authentication successful" in line:
+            saw_success = True
             LOGIN.update({"state": "done"})
             time.sleep(2)
             proc.terminate()
             break
     code = proc.wait()
-    LOGIN.update(
-        {
-            "state": "done" if code == 0 else "error",
-            "error": None if code == 0 else f"sign-in exited {code}",
-        }
-    )
+    if saw_success:
+        # The CLI can report success from a session file that Proton will not accept. Only a real call
+        # settles it, so "done" means the folder listing worked.
+        check = cli(["filesystem", "list", f"/my-files/{FOLDER}"], timeout=120)
+        if check.returncode == 0:
+            LOGIN.update({"state": "done", "error": None})
+        else:
+            LOGIN.update(
+                {"state": "exited", "error": f"sign-in reported success, but the folder did not open: "
+                                             f"{check.stderr.strip()[:200]}"}
+            )
+    else:
+        # Exiting zero is not success: the CLI can close without Proton having confirmed anything, and
+        # treating that as "done" is how a user is told they are signed in when they are not.
+        LOGIN.update({"state": "exited", "error": f"sign-in exited {code} without confirmation"})
 
 
 def prune() -> list[str]:
@@ -196,25 +207,43 @@ def prune() -> list[str]:
 # ----------------------------------------------------------------------------- page
 
 SCRIPT = """<script>
-// The panel is an iframe inside Home Assistant, so a plain link navigates the iframe and Proton's own page
-// refuses to render there. Open a real tab on the click (a user gesture, so popup blockers allow it) and
-// steer that tab to Proton's URL as soon as the app has it; if the tab was blocked, fall back to the link.
+// Two problems this solves, both found by using it:
+// 1. A plain submit reloads the page, which kills the script that was meant to steer the new tab, so the
+//    tab sat at about:blank. The submit is intercepted, sent by fetch, and the page keeps running.
+// 2. The page never learned that Proton had finished, so it showed the old state until a manual reload.
+//    Both the tab and the panel now poll /status and act on it.
 (function () {
   var form = document.getElementById('loginform');
-  if (!form) { return; }
-  form.addEventListener('submit', function () {
-    var tab = window.open('', '_blank');
+
+  function steer(tab) {
     var tries = 0;
     var timer = setInterval(function () {
       tries += 1;
-      if (tries > 80) { clearInterval(timer); return; }
+      if (tries > 120) { clearInterval(timer); return; }
       fetch('status', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
-        if (!s.url) { return; }
-        clearInterval(timer);
-        if (tab && !tab.closed) { tab.location.href = s.url; } else { window.location.reload(); }
+        if (s.url && tab && !tab.closed) { tab.location.href = s.url; clearInterval(timer); }
+        if (s.state === 'done') { clearInterval(timer); window.location.reload(); }
       }).catch(function () {});
     }, 1500);
-  });
+  }
+
+  if (form) {
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var tab = window.open('about:blank', '_blank');
+      if (tab) {
+        try {
+          tab.document.write('<p style="font:16px system-ui;padding:2rem">Waiting for Proton\u2026</p>');
+        } catch (e) { /* cross-origin: nothing to do, the redirect below still works */ }
+      }
+      fetch('login', {method: 'POST'}).catch(function () {}).then(function () { steer(tab); });
+    });
+  }
+
+  // If the panel is opened while a sign-in is in flight, still notice when it completes.
+  fetch('status', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
+    if (s.state === 'starting' || s.state === 'awaiting-browser') { steer(null); }
+  }).catch(function () {});
 })();
 </script>"""
 
@@ -276,6 +305,15 @@ def render(message: str = "", base: str = "") -> bytes:
             "<p>Proton&rsquo;s sign-in page:</p>"
             f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
             f"{LOGIN['url']}</a></p>"
+        )
+    elif LOGIN["state"] == "exited":
+        tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
+        login_block = (
+            "<p class=bad>Proton's sign-in did not confirm. Open the address and approve it, then try again:</p>"
+            + (f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
+               f"{LOGIN['url']}</a></p>" if LOGIN["url"] else "")
+            + (f"<pre>{tail}</pre>" if tail else "")
+            + "<form method=\"post\" action=\"login\"><button>Try again</button></form>"
         )
     elif LOGIN["state"] in {"starting", "awaiting-browser"}:
         tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]

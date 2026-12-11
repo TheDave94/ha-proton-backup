@@ -10,7 +10,8 @@
     "error": {
       "cli": "Could not prepare Proton's CLI: {detail}",
       "no_url": "Proton did not print a sign-in address. See the output above.",
-      "login": "Proton has not confirmed the sign-in yet. Approve it in the browser, then Submit again."
+      "login": "Proton has not confirmed the sign-in yet. Approve it in the browser, then Submit again.",
+      "not_verified": "Proton reported the sign-in as complete, but the folder could not be opened: {log}"
     },
     "abort": {
       "already_configured": "This Proton account is already a backup location."

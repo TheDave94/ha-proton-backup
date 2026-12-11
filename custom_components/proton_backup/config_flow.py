@@ -160,7 +160,15 @@ class ProtonBackupConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             await self._cli.list_files(f"/my-files/{DEFAULT_FOLDER}")
         except CliError as ex:
-            _LOGGER.warning("signed in, but the folder could not be read yet: %s", ex)
+            # Reported as a failure rather than a warning: an entry created on an unproved session is a
+            # backup location that silently fails at 03:00.
+            _LOGGER.error("sign-in was reported successful but the folder could not be read: %s", ex)
+            return self.async_show_form(
+                step_id="user",
+                data_schema=vol.Schema({}),
+                errors={"base": "not_verified"},
+                description_placeholders={"url": self._url or "", "log": f"{ex}"[:300]},
+            )
 
         assert self._binary is not None
         await self.async_set_unique_id(str(self._binary.parent))
