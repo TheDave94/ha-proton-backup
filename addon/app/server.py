@@ -506,6 +506,7 @@ def render(message: str = "", base: str = "") -> bytes:
         listing = "<ul class=\"files\">" + "".join(
             f"<li><span class=\"fn\"><code>{name_for(f)}</code></span>"
             f"<span class=\"muted\">{f['size']} B</span>"
+            f"<a href=\"download/{name_for(f)}\">download</a> "
             f"<a href=\"delete/{name_for(f)}\" "
             f"onclick=\"return confirm('Remove this copy from Proton Drive only?')\">remove</a></li>"
             for f in files
@@ -604,6 +605,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "application/json")
         if rel == "/health":
             return self._send(200, b'{"ok":true}', "application/json")
+        if rel.startswith("/download/"):
+            name = rel.split("/download/", 1)[1]
+            if "/" in name or name.startswith("."):
+                return self._send(400, b"bad name")
+            staging = Path(tempfile.mkdtemp(dir=DATA))
+            try:
+                res = cli(["filesystem", "download", f"/my-files/{FOLDER}/{name}", str(staging)], timeout=7200)
+                files = [f for f in staging.rglob("*") if f.is_file()]
+                if res.returncode != 0 or not files:
+                    return self._send(404, b"no such copy")
+                payload = files[0]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(payload.stat().st_size))
+                self.end_headers()
+                with open(payload, "rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile)
+                return
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
         if rel.startswith("/delete/"):
             name = rel.split("/delete/", 1)[1]
             if "/" in name or name.startswith("."):
@@ -653,6 +675,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         base, rel = self._route()
+        if rel == "/prune":
+            removed = prune()
+            note = ("removed: " + ", ".join(removed)) if removed else "nothing to remove"
+            return self._send(200, render(note, base=base))
         if rel.startswith("/login"):
             if "restart=1" in rel and LOGIN["state"] in {"starting", "awaiting-browser"}:
                 # Proton's sign-in links expire; a stale one leaves the CLI waiting forever. Kill it and
@@ -678,8 +704,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, render(f"Home Assistant refused the backup: {detail}", base=base))
             slug = ""
             try:
-                slug = json.loads(payload)["data"]["slug"]
-            except (json.JSONDecodeError, KeyError):
+                data = json.loads(payload)
+                slug = data.get("slug") or (data.get("data") or {}).get("slug") or ""
+            except (json.JSONDecodeError, AttributeError):
                 pass
             if not slug:
                 return self._send(200, render("backup started but no slug came back", base=base))
