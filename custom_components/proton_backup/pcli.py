@@ -76,6 +76,17 @@ async def async_ensure_cli(session: aiohttp.ClientSession, hass: Any, target: Pa
     await hass.async_add_executor_job(target.write_bytes, payload)
     await hass.async_add_executor_job(os.chmod, target, stat.S_IRWXU)
 
+    # A write that does not leave a usable file must fail here, with the path in the message. The first
+    # report of this integration was a 500 from a subprocess that could not find a binary nobody had said
+    # was missing.
+    written = await hass.async_add_executor_job(
+        lambda: (target.exists(), target.stat().st_size if target.exists() else 0)
+    )
+    exists, size = written
+    if not exists or size < 1_000_000:
+        raise CliError(f"downloaded binary is not on disk as expected: {target} (size {size})")
+    _LOGGER.info("proton-drive written to %s (%s bytes)", target, size)
+
     try:
         out = await asyncio.create_subprocess_exec(
             str(target), "version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
