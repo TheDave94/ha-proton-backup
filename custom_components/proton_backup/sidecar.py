@@ -1,28 +1,25 @@
-"""HTTP transport: talk to a Proton SDK sidecar instead of to rclone.
+"""The HTTP client for the app, which is where the Proton session lives.
 
-This is the future-proof transport. Proton publishes no Drive API documentation, so every client in
-the wild guesses the protocol — rclone says so in its own docs (Tier 4, "currently in Beta",
-implemented by reading Proton's client source and watching browser traffic), and the
-``LouisBrunner`` integration drives Proton's closed CLI and has never left 0.1.0-rc. The one thing
-that is not a guess is **Proton's own open SDK** (``@protontech/drive-sdk``, MIT). It is TypeScript,
-so it cannot live inside Python Home Assistant — hence a sidecar container that owns the SDK session
-and exposes the four operations a backup agent needs over HTTP.
+Home Assistant never holds a Proton password: the app signs in through Proton's browser flow and
+exposes the four operations a backup agent needs behind one bearer token. This module is the only
+place that speaks that protocol.
 
-Contract (the sidecar implements it; see ``sidecar/README.md`` in this repository):
+    GET    /v1/health                -> {"ok": true, "name": "proton_drive_backup", "folder": ...}
+    GET    /v1/list                  -> {"files": [{"name": "x.tar", "size": 123, "uid": "..."}]}
+    PUT    /v1/files/{name}          body = archive bytes  -> {"name": ..., "size": ...}
+    GET    /v1/files/{name}          -> archive bytes
+    DELETE /v1/files/{name}          -> {"ok": true}
 
-    GET    /health                 -> {"ok": true, "folder": "/HomeAssistant"}
-    GET    /list                   -> {"files": [{"name": "x.tar", "size": 123, "uid": "..."}]}
-    PUT    /v1/files/{name}           body = archive bytes  -> {"name": ..., "size": ...}
-    GET    /v1/files/{name}           -> archive bytes
-    DELETE /v1/files/{name}           -> {"ok": true}
-
-Auth is one bearer token, shared between Home Assistant and the sidecar. The Proton session itself
-lives only in the sidecar, so a Home Assistant backup never has to hold a Proton credential.
+The contract is implemented by the app (`addon/app/server.py`) and by the Node sidecar in
+`sidecar/`; both are in this repository. Measured on the box: list, upload, download, delete and
+trash-based retention all work against the app.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import tempfile
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
@@ -35,14 +32,19 @@ DEFAULT_TIMEOUT = ClientTimeout(total=None, connect=30, sock_read=300)
 
 
 class SidecarError(Exception):
-    """The sidecar refused or failed an operation."""
+    """The app refused or failed an operation."""
 
 
 class Sidecar:
-    """Four operations, no state: the sidecar owns all Proton state."""
+    """One bearer token, one base URL, no state: the app owns all Proton state."""
 
     def __init__(
-        self, session: ClientSession, base_url: str, token: str, *, timeout: ClientTimeout | None = None
+        self,
+        session: ClientSession,
+        base_url: str,
+        token: str,
+        *,
+        timeout: ClientTimeout | None = None,
     ) -> None:
         self._session = session
         self._base = base_url.rstrip("/")
@@ -77,13 +79,11 @@ class Sidecar:
     ) -> int:
         """Upload an archive, giving the server a length it can trust.
 
-        Home Assistant hands the agent a stream. Sending that stream straight through made the app answer with
-        a truncated response ("Not enough data to satisfy content length header"), which is a framing problem
-        on a chunked body. Spooling to a temporary file first costs disk and removes the whole class: the PUT
-        then carries Content-Length, which both ends agree on.
+        Home Assistant hands the agent a stream. Sending that stream straight through made the app
+        answer with a truncated response ("Not enough data to satisfy content length header"), which
+        is a framing problem on a chunked body. Spooling to a temporary file first costs disk and
+        removes the whole class: the PUT then carries Content-Length, which both ends agree on.
         """
-        import tempfile
-
         total = 0
         with tempfile.NamedTemporaryFile(prefix="proton-upload-", suffix=".tar") as spool:
             async for chunk in chunks:
@@ -92,9 +92,11 @@ class Sidecar:
                 if on_bytes is not None:
                     on_bytes(total)
             spool.flush()
-            # aiohttp accepts io.IOBase, not the wrapper around it: passing the NamedTemporaryFile itself
-            # raised "Only io.IOBase, multidict and (name, file) pairs are allowed" and aborted the upload.
-            with open(spool.name, "rb") as handle:
+            # aiohttp accepts io.IOBase, not the wrapper around it: passing the NamedTemporaryFile
+            # itself raised "Only io.IOBase, multidict and (name, file) pairs are allowed" and
+            # aborted the upload.
+            handle = await asyncio.to_thread(open, spool.name, "rb")
+            with handle:
                 async with self._session.put(
                     f"{self._base}/v1/files/{quote(name)}",
                     headers=self._headers,

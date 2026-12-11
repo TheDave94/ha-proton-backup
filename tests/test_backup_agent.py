@@ -1,23 +1,26 @@
-"""Tests for the backup agent's own logic, with Home Assistant stubbed out.
+"""The agent's invariants, tested with no Home Assistant install and no network.
 
-There is no Home Assistant install on a development machine and the real package is heavy, so the few
-symbols `backup.py` imports are stubbed before the module is loaded. What that buys is the invariant this
-project must never break, tested without a running HA:
+There is no Home Assistant on a development machine and the real package is heavy, so the few
+symbols `backup.py` imports are stubbed before the module is loaded. What that buys is what this
+project must never break, measured without a running HA:
 
-  * the archive is uploaded BEFORE its metadata sidecar is written, so a listing can never advertise a
-    backup whose bytes are missing or partial;
-  * a download is matched by backup_id, not by filename guessing;
-  * delete removes both objects and a missing backup raises;
-  * an unreadable sidecar hides nothing else in the listing.
+  * the archive is uploaded BEFORE its metadata sidecar is written, so a listing can never advertise
+    a backup whose bytes are missing or partial, and a failed upload writes no sidecar at all;
+  * a download is matched by backup_id, not by filename guessing, and a missing one raises;
+  * the listing tolerates any shape the app sends (``{"name"}``, ``{"Name"}``, a bare string, junk),
+    and one unreadable sidecar never hides the backups beside it;
+  * delete removes exactly one backup's two objects, so pruning to N leaves the other backups whole.
 
-The transport is a fake that records call order, so the ordering assertion is about sequence, not timing.
+The app is a fake that records call order, so the ordering assertion is about sequence, not timing.
+
+Both entry points work: ``python3 tests/test_backup_agent.py`` (used by bin/verify.sh) and
+``pytest tests``. The stubs are installed once at import and stay in ``sys.modules`` for the whole
+process, so this has to stay the only test module that fakes Home Assistant.
 """
 
 from __future__ import annotations
 
 import asyncio
-
-__test__ = False   # run as a script (bin/verify.sh, CI step), not collected by pytest
 import importlib.util
 import json
 import sys
@@ -39,6 +42,8 @@ def _stub_home_assistant() -> None:
     util = types.ModuleType("homeassistant.components.backup.util")
     config_entries = types.ModuleType("homeassistant.config_entries")
     core = types.ModuleType("homeassistant.core")
+    helpers = types.ModuleType("homeassistant.helpers")
+    aiohttp_client = types.ModuleType("homeassistant.helpers.aiohttp_client")
 
     class BackupAgentError(Exception):
         pass
@@ -71,6 +76,7 @@ def _stub_home_assistant() -> None:
     core.callback = lambda fn: fn
     core.HomeAssistant = object
     config_entries.ConfigEntry = object
+    aiohttp_client.async_get_clientsession = lambda hass: None
 
     for name, mod in {
         "homeassistant": ha,
@@ -81,6 +87,8 @@ def _stub_home_assistant() -> None:
         "homeassistant.components.backup.util": util,
         "homeassistant.config_entries": config_entries,
         "homeassistant.core": core,
+        "homeassistant.helpers": helpers,
+        "homeassistant.helpers.aiohttp_client": aiohttp_client,
     }.items():
         sys.modules[name] = mod
 
@@ -101,7 +109,9 @@ def _load_agent():
     sys.modules["custom_components"].__path__ = [str(MODULE_PATH.parents[1])]
     sys.modules["custom_components.proton_backup"] = pkg
 
-    spec = importlib.util.spec_from_file_location("custom_components.proton_backup.backup", MODULE_PATH)
+    spec = importlib.util.spec_from_file_location(
+        "custom_components.proton_backup.backup", MODULE_PATH
+    )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -109,85 +119,95 @@ def _load_agent():
     return mod
 
 
-class FakeTransport:
-    """Records call order; the tests assert on that sequence."""
+_stub_home_assistant()
+_stub_aiohttp()
+mod = _load_agent()
+SidecarError = mod.SidecarError
 
-    def __init__(self):
+
+class FakeApp:
+    """Stands in for the paired app: same five operations, everything in memory."""
+
+    def __init__(self) -> None:
         self.calls: list[str] = []
         self.files: dict[str, bytes] = {}
-        self.fail_upload = False
+        self.fail_upload: Exception | None = None
+        self.fail_list: Exception | None = None
+        self.listing: list[object] | None = None
 
-    async def list_files(self):
-        return [{"Name": name} for name in self.files]
+    async def list_files(self) -> list[object]:
+        if self.fail_list is not None:
+            raise self.fail_list
+        if self.listing is not None:
+            return self.listing
+        return [{"name": name} for name in self.files]
 
-    async def read_text(self, filename):
-        return self.files[filename].decode()
+    async def download(self, name: str):
+        # An async generator, like the real client: the error surfaces on first iteration.
+        if name not in self.files:
+            raise SidecarError(f"HTTP 404 for {name}")
+        yield self.files[name]
 
-    async def write_text(self, filename, text):
-        self.calls.append(f"write_text:{filename}")
-        self.files[filename] = text.encode()
-
-    async def upload_stream(self, filename, chunks, *, on_bytes=None):
-        self.calls.append(f"upload:{filename}")
-        if self.fail_upload:
-            raise RuntimeError("upload exploded")
+    async def upload(self, name: str, chunks, *, on_bytes=None) -> int:
+        self.calls.append(f"upload:{name}")
+        if self.fail_upload is not None:
+            raise self.fail_upload
         data = b""
         async for chunk in chunks:
             data += chunk
-            if on_bytes:
+            if on_bytes is not None:
                 on_bytes(len(data))
-        self.files[filename] = data
+        self.files[name] = data
         return len(data)
 
-    def stream(self, filename):
-        async def gen():
-            yield self.files[filename]
-
-        return gen()
-
-    async def delete_file(self, filename):
-        self.calls.append(f"delete:{filename}")
-        self.files.pop(filename, None)
+    async def delete(self, name: str) -> None:
+        self.calls.append(f"delete:{name}")
+        self.files.pop(name, None)
 
 
-async def _agent_with(transport, mod):
-    entry = types.SimpleNamespace(entry_id="e1", data={})
+def _agent(app: FakeApp):
     agent = mod.ProtonBackupAgent.__new__(mod.ProtonBackupAgent)
     agent.hass = None
-    agent.entry = entry
-    agent._remote = "proton"
-    agent._folder = "HomeAssistant"
+    agent.entry = types.SimpleNamespace(entry_id="e1", data={})
     agent.name = "Proton Drive (proton:HomeAssistant)"
     agent.unique_id = "e1"
-    agent._transport = transport
+    agent._sidecar = app
     return agent
 
 
-async def check_sidecar_written_after_archive(mod):
-    t = FakeTransport()
-    agent = await _agent_with(t, mod)
-    backup = mod.AgentBackup(backup_id="b1", name="nightly")
+def _store(app: FakeApp, name: str, backup_id: str, body: bytes = b"xyz") -> None:
+    app.files[f"{name}.tar"] = body
+    app.files[f"{name}.tar.metadata.json"] = json.dumps(
+        {"backup_id": backup_id, "name": name}
+    ).encode()
+
+
+async def test_metadata_is_written_after_the_archive() -> None:
+    app = FakeApp()
+    agent = _agent(app)
 
     async def chunks():
         yield b"abc"
         yield b"def"
 
-    async def open_stream():          # HA's contract: a coroutine resolving to an async iterator
+    async def open_stream():  # HA's contract: a coroutine resolving to an async iterator
         return chunks()
 
     progress: list[int] = []
     await agent.async_upload_backup(
-        open_stream=open_stream, backup=backup, on_progress=lambda **kw: progress.append(kw["bytes_uploaded"])
+        open_stream=open_stream,
+        backup=mod.AgentBackup(backup_id="b1", name="nightly"),
+        on_progress=lambda **kw: progress.append(kw["bytes_uploaded"]),
     )
-    assert t.calls == ["upload:nightly.tar", "write_text:nightly.tar.metadata.json"], t.calls
+    assert app.calls == ["upload:nightly.tar", "upload:nightly.tar.metadata.json"], app.calls
     assert progress == [3, 6]
-    assert t.files["nightly.tar"] == b"abcdef"
+    assert app.files["nightly.tar"] == b"abcdef"
 
 
-async def check_failed_upload_writes_no_metadata(mod):
-    t = FakeTransport()
-    t.fail_upload = True
-    agent = await _agent_with(t, mod)
+async def test_failed_upload_writes_no_metadata() -> None:
+    app = FakeApp()
+    app.fail_upload = SidecarError("upload failed: HTTP 500")
+    agent = _agent(app)
 
     async def chunks():
         yield b"abc"
@@ -197,18 +217,42 @@ async def check_failed_upload_writes_no_metadata(mod):
 
     try:
         await agent.async_upload_backup(
-            open_stream=open_stream, backup=mod.AgentBackup(backup_id="b1", name="nightly"), on_progress=lambda **kw: None
+            open_stream=open_stream,
+            backup=mod.AgentBackup(backup_id="b1", name="nightly"),
+            on_progress=lambda **kw: None,
         )
-    except Exception:
+    except mod.BackupAgentError:
         pass
-    assert t.calls == ["upload:nightly.tar"], t.calls
+    assert app.calls == ["upload:nightly.tar"], app.calls
 
 
-async def check_list_and_get_match_by_backup_id(mod):
-    t = FakeTransport()
-    t.files["nightly.tar"] = b"xyz"
-    t.files["nightly.tar.metadata.json"] = json.dumps({"backup_id": "b1", "name": "nightly"}).encode()
-    agent = await _agent_with(t, mod)
+async def test_failed_upload_raises_backup_agent_error() -> None:
+    app = FakeApp()
+    app.fail_upload = SidecarError("upload failed: HTTP 500")
+    agent = _agent(app)
+
+    async def chunks():
+        yield b"abc"
+
+    async def open_stream():
+        return chunks()
+
+    try:
+        await agent.async_upload_backup(
+            open_stream=open_stream,
+            backup=mod.AgentBackup(backup_id="b1", name="nightly"),
+            on_progress=lambda **kw: None,
+        )
+    except mod.BackupAgentError as ex:
+        assert "HTTP 500" in str(ex)
+        return
+    raise AssertionError("a failed upload must raise BackupAgentError")
+
+
+async def test_list_and_get_match_by_backup_id() -> None:
+    app = FakeApp()
+    _store(app, "nightly", "b1")
+    agent = _agent(app)
     listed = await agent.async_list_backups()
     assert [b.backup_id for b in listed] == ["b1"]
     got = await agent.async_get_backup("b1")
@@ -217,26 +261,82 @@ async def check_list_and_get_match_by_backup_id(mod):
     assert body == b"xyz"
 
 
-async def check_orphan_sidecar_is_ignored(mod):
-    t = FakeTransport()
-    t.files["gone.tar.metadata.json"] = json.dumps({"backup_id": "b9", "name": "gone"}).encode()
-    agent = await _agent_with(t, mod)
+async def test_empty_folder_lists_nothing() -> None:
+    agent = _agent(FakeApp())
     assert await agent.async_list_backups() == []
 
 
-async def check_delete_removes_both_objects(mod):
-    t = FakeTransport()
-    t.files["nightly.tar"] = b"xyz"
-    t.files["nightly.tar.metadata.json"] = json.dumps({"backup_id": "b1", "name": "nightly"}).encode()
-    agent = await _agent_with(t, mod)
+async def test_listing_tolerates_entry_shapes() -> None:
+    app = FakeApp()
+    for name, backup_id in (("a", "b1"), ("b", "b2"), ("c", "b3")):
+        _store(app, name, backup_id)
+    # The app's own shape, a capitalised key, a bare string, and three entries with no name at all.
+    app.listing = [
+        {"name": "a.tar"},
+        {"name": "a.tar.metadata.json"},
+        {"Name": "b.tar"},
+        {"Name": "b.tar.metadata.json"},
+        "c.tar",
+        "c.tar.metadata.json",
+        {"uid": "no-name"},
+        42,
+        None,
+    ]
+    listed = await _agent(app).async_list_backups()
+    assert sorted(b.backup_id for b in listed) == ["b1", "b2", "b3"]
+
+
+async def test_orphan_sidecar_is_ignored() -> None:
+    app = FakeApp()
+    app.files["gone.tar.metadata.json"] = json.dumps({"backup_id": "b9", "name": "gone"}).encode()
+    assert await _agent(app).async_list_backups() == []
+
+
+async def test_unreadable_metadata_hides_nothing() -> None:
+    app = FakeApp()
+    _store(app, "good", "b1")
+    app.files["bad.tar"] = b"x"
+    app.files["bad.tar.metadata.json"] = b"{not json"
+    listed = await _agent(app).async_list_backups()
+    assert [b.backup_id for b in listed] == ["b1"]
+
+
+async def test_listing_failure_is_a_backup_agent_error() -> None:
+    app = FakeApp()
+    app.fail_list = SidecarError("list failed: HTTP 502")
+    try:
+        await _agent(app).async_list_backups()
+    except mod.BackupAgentError as ex:
+        assert "HTTP 502" in str(ex)
+        return
+    raise AssertionError("a failed listing must raise BackupAgentError")
+
+
+async def test_delete_removes_both_objects() -> None:
+    app = FakeApp()
+    _store(app, "nightly", "b1")
+    agent = _agent(app)
     await agent.async_delete_backup("b1")
-    assert sorted(t.calls) == ["delete:nightly.tar", "delete:nightly.tar.metadata.json"]
-    assert t.files == {}
+    assert sorted(app.calls) == ["delete:nightly.tar", "delete:nightly.tar.metadata.json"]
+    assert app.files == {}
 
 
-async def check_missing_backup_raises(mod):
-    t = FakeTransport()
-    agent = await _agent_with(t, mod)
+async def test_prune_keeping_one_leaves_the_newest() -> None:
+    """Retention is Home Assistant's: it deletes the oldest until N remain, one at a time."""
+    app = FakeApp()
+    for name, backup_id in (("one", "b1"), ("two", "b2"), ("three", "b3")):
+        _store(app, name, backup_id, body=backup_id.encode())
+    agent = _agent(app)
+    for backup_id in ("b1", "b2"):
+        await agent.async_delete_backup(backup_id)
+    assert [b.backup_id for b in await agent.async_list_backups()] == ["b3"]
+    assert sorted(app.files) == ["three.tar", "three.tar.metadata.json"]
+    body = b"".join([chunk async for chunk in agent.async_download_backup("b3")])
+    assert body == b"b3"
+
+
+async def test_missing_backup_raises() -> None:
+    agent = _agent(FakeApp())
     try:
         await agent.async_get_backup("nope")
     except mod.BackupNotFound:
@@ -244,27 +344,32 @@ async def check_missing_backup_raises(mod):
     raise AssertionError("expected BackupNotFound")
 
 
+TESTS = [
+    test_metadata_is_written_after_the_archive,
+    test_failed_upload_writes_no_metadata,
+    test_failed_upload_raises_backup_agent_error,
+    test_list_and_get_match_by_backup_id,
+    test_empty_folder_lists_nothing,
+    test_listing_tolerates_entry_shapes,
+    test_orphan_sidecar_is_ignored,
+    test_unreadable_metadata_hides_nothing,
+    test_listing_failure_is_a_backup_agent_error,
+    test_delete_removes_both_objects,
+    test_prune_keeping_one_leaves_the_newest,
+    test_missing_backup_raises,
+]
+
+
 def main() -> int:
-    _stub_home_assistant()
-    _stub_aiohttp()
-    mod = _load_agent()
-    tests = [
-        check_sidecar_written_after_archive,
-        check_failed_upload_writes_no_metadata,
-        check_list_and_get_match_by_backup_id,
-        check_orphan_sidecar_is_ignored,
-        check_delete_removes_both_objects,
-        check_missing_backup_raises,
-    ]
     failures = 0
-    for test in tests:
+    for test in TESTS:
         try:
-            asyncio.run(test(mod))
+            asyncio.run(test())
             print(f"PASS  {test.__name__}")
         except Exception as exc:
             failures += 1
             print(f"FAIL  {test.__name__}: {exc.__class__.__name__}: {exc}")
-    print(f"\n{len(tests) - failures}/{len(tests)} passed")
+    print(f"\n{len(TESTS) - failures}/{len(TESTS)} passed")
     return 1 if failures else 0
 
 

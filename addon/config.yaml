@@ -1,5 +1,5 @@
 name: "Proton Drive Backup"
-version: "0.3.2"
+version: "0.3.3"
 slug: proton_drive_backup
 description: >-
   Offsite Home Assistant backups in Proton Drive, signed in through Proton's own browser flow.
@@ -15,6 +15,9 @@ ingress: true
 ingress_port: 8099
 panel_icon: mdi:shield-lock
 panel_title: Proton Drive Backup
+# The app serves /health unauthenticated for exactly this: Supervisor restarts it if it stops answering,
+# so a signed-in session survives a wedged HTTP server without the user reinstalling anything.
+watchdog: http://[HOST]:[PORT:8099]/health
 homeassistant_api: true
 hassio_api: true
 hassio_role: backup

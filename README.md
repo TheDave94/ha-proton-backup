@@ -1,165 +1,151 @@
-# Proton Drive Backup for Home Assistant
+# Proton Drive Backup
 
-A Home Assistant integration that makes **Proton Drive a real backup location** — not a copy
-folder, not an add-on sidecar. Home Assistant writes its own backups to it on its own schedule,
-encrypts them, applies retention, reports each location's result separately, and restores straight
-from Proton.
+Offsite copies of your Home Assistant backups, in Proton Drive.
 
-Own implementation. Not a fork of `LouisBrunner/ha-proton-drive` or of any add-on.
+Home Assistant already makes, encrypts and schedules its own backups. This project gives it one more
+place to put them: a Proton Drive folder, listed in **Settings → System → Backups** next to your local
+location, written on the schedule you already have, and restored from Home Assistant's own restore
+screen.
 
-Requires **Home Assistant 2026.4 or newer** (the release that let integrations register as backup
-agents). Tested against the backup agent contract as it exists in core **2026.12.1**.
+```
+  you (browser)
+    |
+    |  Settings > System > Backups
+    v
+ +------------------------------------------------------+
+ | Home Assistant 2026.12.x                             |
+ |                                                      |
+ | backup engine                                        |
+ |   ProtonBackupAgent                                  |
+ |   (integration: one backup agent                     |
+ |    per paired app)                                   |
+ +------------------------------------------------------+
+    |  HTTP :8099, Authorization: Bearer <pairing code>
+    |    GET /v1/health    GET /v1/list
+    |    PUT | GET | DELETE /v1/files/{name}
+    v
+ +------------------------------------------------------+
+ | the app (Supervisor app, own volume)                 |
+ |                                                      |
+ | server.py                                            |
+ | proton-drive CLI                                     |
+ | /data/api_token         = the pairing code           |
+ | /data/auth-session.json                              |
+ |                           ^ the Proton session       |
+ |                             lives here               |
+ +------------------------------------------------------+
+    |
+    |  Proton's own protocol (the CLI holds the session)
+    v
+ +------------------------------------------------------+
+ | Proton Drive   /my-files/HomeAssistant/              |
+ |   Automatic_backup_<id>.tar                          |
+ |   Automatic_backup_<id>.tar.metadata.json            |
+ +------------------------------------------------------+
+```
 
-## Two ways to run this — the app is the recommended one
+The Proton session lives in the app's data volume and nowhere else. Home Assistant holds a pairing
+code, never a Proton password.
 
-| | **Home Assistant app** (recommended) | HACS integration |
-|---|---|---|
-| Who it is for | Home Assistant OS / Supervised | Home Assistant Container / Core, where apps do not exist |
-| Sign-in | Proton's own browser flow via their CLI — password never leaves Proton | Proton address + password, through rclone's login |
-| What HA holds | nothing Proton-related; the session stays in the app's data volume | the account address and an obscured password |
-| Where you see it | the app's own panel, plus Home Assistant's backup screen | Settings → System → Backups as a location |
-| Install | add the repository below in **Settings → Apps → App Store → ⋮ → Repositories** | HACS custom repository |
+## Why two pieces
 
-The app is first because Proton publishes no Drive API and no app passwords: their own CLI browser sign-in
-is the only login that does not replay a password into their abuse check. The integration exists for
-installs that cannot run apps, and it says plainly what it stores.
+Proton publishes no Drive API and no app-password mechanism. The only supported sign-in is their own
+CLI's browser flow, where you approve the sign-in on Proton's own page, 2FA and CAPTCHA included.
 
-## Install the app (recommended)
+A Home Assistant integration cannot run that flow: it has no browser to drive Proton's page, and no
+place to keep the session it would produce. So the work is split:
 
-1. Settings → Apps → App Store → ⋮ → **Repositories** → add `https://github.com/TheDave94/ha-proton-backup`
-2. Install **Proton Drive Backup**, start it, open it
-3. **Sign in to Proton** → approve in Proton's own page (2FA included)
-4. **Back up now** once, to create and upload the first copy
+- **The app** runs Proton's CLI, performs the sign-in once, keeps the session in its own volume, and
+  serves five small HTTP calls: health, list, upload, download, delete.
+- **The integration** registers a `backup` platform agent, so Home Assistant itself writes to Proton
+  through that HTTP contract. Home Assistant keeps owning the archive, the encryption, the schedule
+  and the retention; the integration only moves bytes.
 
-## Why a token instead of a password
-
-Proton Drive is end-to-end encrypted and has no public API, so every integration talks to it through
-Proton's CLI or rclone. The failure mode to design out is **authentication**, not upload:
-
-- An integration that logs in with a stored password, unattended, on a schedule gets answered with
-  Proton's abuse challenge — HTTP 422, `Code=9001`, "please complete CAPTCHA". A container cannot
-  complete a CAPTCHA, so the integration can never authenticate and the backup location is dead.
-- Therefore this integration **never asks Proton for a password**. You authenticate rclone once,
-  interactively, on any machine with a browser. Home Assistant holds only the resulting session
-  token, file mode 0600.
-
-## What it does
-
-- Registers as a `backup` platform, so one configured folder appears in **Settings → System →
-  Backups** as its own location.
-- Streams each archive to Proton with `rclone rcat` — no temp file on the HA host — and reports real
-  progress to the backup card.
-- Writes a `.metadata.json` sidecar **after** the archive bytes, so a listing can never advertise a
-  backup whose archive is missing or incomplete.
-- Downloads by streaming (`rclone cat`), deletes both objects, raises `BackupNotFound` for an id it
-  does not hold.
-- Owns **no** retention logic, no deletion sweeps and no encryption: Home Assistant already does all
-  three, and an agent that deletes things on its own is how people lose backups.
-
-## Where this lives
-
-Canonical repository: the estate forge, `David/ha-proton-backup`. Public mirror (what HACS installs
-from, and what the manifest points at): `github.com/TheDave94/ha-proton-backup`, pushed one-way from
-the canonical repo through a remote named `public`.
+Neither piece reads your local backup location. Proton is written by Home Assistant's backup engine
+directly, so losing or corrupting the local copy cannot take the offsite copy with it.
 
 ## Install
 
-### 1. Provision the token (once, on a machine with a browser)
+1. **Add this repository** to the app store: **Settings → Apps → App Store → ⋮ → Repositories** →
+   paste `https://github.com/TheDave94/ha-proton-backup` → **Add**.
+2. **Install the app** and sign in: **Settings → Apps → App Store → Proton Drive Backup → Install**,
+   start it, open it, press **Sign in to Proton**, approve on the page Proton opens. The panel says
+   **Connected** when the folder listing works, which is the only proof of a usable session.
+3. **Install the integration, then pair it**: add
+   `https://github.com/TheDave94/ha-proton-backup` as a custom repository in HACS and install
+   *Proton Drive Backup*, or copy `custom_components/proton_backup/` into `/config/custom_components/`
+   and restart. Then **Settings → Devices & services → + Add integration → Proton Drive Backup** and
+   paste the code shown on the app's page under *Home Assistant integration*.
+4. **Enable the location**: **Settings → System → Backups → ⋯ → Settings → Locations** → enable
+   *Proton Drive*. Then let a backup run, scheduled or **Back up now** on the panel.
 
-```sh
-brew install rclone            # or: curl https://rclone.org/install.sh | sudo bash
-rclone config                  # n) new remote -> name: proton -> storage: protondrive
-                               # complete Proton's prompts and the browser/2FA step
-rclone config show proton      # this stanza is the token - treat it as a password
-```
+A working backup reports its agents without a failure, for example
+`[hassio.local, synology_dsm, proton_backup.<entry>]`.
 
-### 2. Put the integration and an rclone binary on the Home Assistant host
+## What it does
 
-```
-/config/custom_components/proton_backup/      # this integration
-/config/.storage/proton_backup/rclone         # rclone binary for the host arch, chmod +x
-```
+- Adds Proton Drive as a backup location Home Assistant writes to itself, on its own schedule.
+- Writes Home Assistant's naming, so a copy in Proton has the same name as the one in Home Assistant,
+  with a `.metadata.json` sidecar beside it so the backup list can be rebuilt from Proton alone.
+- Trashes rather than deletes. Proton's `delete` only accepts items already in the trash, so every
+  removal is a `trash`, and Proton's own trash window still applies.
+- Separates retention for automatic and manual copies (`keep_automatic`, `keep_other`), so a burst of
+  manual copies cannot push out the scheduled ones.
+- Reports failures where you look: a location that cannot be listed shows as unavailable in
+  **Settings → System → Backups**, and the app's panel names the step that failed, in the CLI's own
+  words.
 
-A self-downloading binary is deliberately not implemented: an unverified binary fetched at setup is
-worse than a manual copy.
+## What it does not do
 
-### 3. Restart Home Assistant, then add the integration
+- **No restore screen of its own.** Restores are Home Assistant's: **Settings → System → Backups**,
+  pick a copy, restore. The app can hand you a file, it cannot restore for you.
+- **No encryption of its own.** Home Assistant encrypts the archive before the integration or the app
+  ever sees it. The backup password is Home Assistant's.
+- **No stored Proton password**, and no silent re-sign-in. When the session ends you sign in again in
+  the app, one page, one approval.
+- **No scheduler inside the app.** Home Assistant's backup schedule drives this, the app is one more
+  location on it, not a second schedule.
+- **Never deletes a Home Assistant backup.** The app can remove its own uploaded copies from Proton;
+  it has no route that touches Home Assistant's backups. Removing the integration entry leaves the
+  copies in Proton alone.
+- **Does not use `sidecar/`.** That Node service is an earlier transport experiment; the pairing flow
+  looks for the app on port 8099 and will not pair with it.
 
-Settings → Devices & services → **Add integration** → *Proton Drive Backup* → paste the stanza from
-step 1. The form validates by listing the remote before the entry is created.
+## Verify a copy
 
-### 4. Add it as a backup location
+An archive nobody has read back is a copy, not a backup. The app can read one, from the bytes Proton
+returns rather than the bytes it uploaded. Open the app's panel and add `verify` to the address
+(`…/api/hassio_ingress/<token>/verify`); it downloads the newest `.tar` into the app's own volume,
+reports the SHA-256 of what came back, and tries to parse it as a tar archive. The answer is JSON:
+`name`, `size`, `sha256`, `format`, `readable`, `members`. A measured run reported a plain `tar` with
+3 members. Name a specific copy with `/verify/<name>.tar`. If it cannot parse, it says so instead of
+reporting success.
 
-Settings → System → **Backups** → add the Proton location to your existing backup setup. Do not
-create a competing schedule.
+## Troubleshooting
 
-### 5. Prove it
+Look at two things first: the app's panel (is the account **Connected**?) and the app's log
+(**Settings → Apps → Proton Drive Backup → Log**). For a support thread, **Settings → Devices &
+services → Proton Drive Backup → Download diagnostics** gives you the entry with the pairing code and
+the address redacted.
 
-Run one backup, then download that archive **from Proton on a different machine** and restore it into
-a scratch instance. A copy that has never been restored is not a backup.
-
-## Configuration
-
-| Field | Meaning |
-|---|---|
-| remote | the rclone remote name from step 1, default `proton` |
-| folder | folder inside Proton Drive, default `HomeAssistant` |
-| rclone config | the stanza text; stored at `.storage/proton_backup/rclone.conf`, mode 0600 |
-| rclone binary | optional path, defaults to `.storage/proton_backup/rclone` |
-
-## Two transports, one agent
-
-| Transport | Status | What it is |
+| Symptom | What it means | What to do |
 |---|---|---|
-| `sidecar` | **default** | `sidecar/` in this repo: a small Node service that owns Proton's own CLI session and speaks HTTP. Proton's SDK is a client library, not a login library (its constructor needs `account`, `srpModule`, `openPGPCrypto` — and no auth package is published), so the CLI is the part we cannot write. HA holds no Proton credential at all. |
-| `rclone` | interim, working | rclone's `protondrive` backend. No sidecar to run, but see the risk section below: it is a beta, reverse-engineered client. |
+| The sign-in link no longer works, or Proton rejects it | Proton's sign-in links expire in minutes. The app discards a ticket older than 180 seconds and mints a fresh one when the panel is opened | Open the panel again and use the link it shows now. Do not reuse a link you copied earlier |
+| The panel says **Not connected** after approving | Proton never confirmed. The app only reports success when the folder listing itself succeeds, not when the CLI prints "Authentication successful" | Press **Try signing in again**; the CLI's own output is shown under the state, and the app reports "sign-in reported success, but the folder did not open" when that is what happened |
+| The location is listed as **Unavailable** with only a delete icon | Home Assistant could not list the copies: the app is unreachable, or `/v1/list` answered 401 because the stored pairing code no longer matches the app's | Check the panel says **Connected**; if not, sign in again. Then reload the entry: **Settings → Devices & services → Proton Drive Backup → ⋯ → Reload**. The delete icon removes the *entry*, not the copies in Proton; re-add it and paste the current code |
+| Backups ignore Proton | The location is not enabled for the schedule you run | **Settings → System → Backups → ⋯ → Settings → Locations** → enable *Proton Drive*. The next backup's agent list should contain `proton_backup.<entry>` |
+| The app log says the options were ignored, or retention never matches what you set | The app reads `/data/options.json`, written by Supervisor when you save options, and only at start-up. Older builds read environment variables instead and silently kept the defaults | Restart the app after changing options, then read its log: the `prune:` line prints `seen=… keep_auto=… keep_other=…` with the numbers actually in use |
 
-Both implement the same four primitives behind one interface, so choosing between them is a config
-value, not a rewrite. `DEFAULT_TRANSPORT` stays `rclone` until the sidecar's session bootstrap is
-verified and one restore has been proven through it.
+## Repository layout
 
-## Transport risk, stated plainly
-
-This integration's transport is **rclone's `protondrive` backend**, and rclone documents it as
-**Tier 4, "currently in Beta"**, added in rclone v1.64.0. Proton publishes no API documentation, so
-that backend is implemented by reading Proton's open-source client and observing browser traffic, and
-rclone warns there may be accounts it is not compatible with.
-
-That means two churn surfaces sit under this project:
-
-1. Home Assistant's **backup agent API** (the new part: integrations as backup locations, 2026.4+).
-2. rclone's **Proton backend** (beta third-party implementation of a closed protocol).
-
-Neither is under our control. Practical guards, all of which this project assumes:
-
-- keep the existing local/other-location backup — this integration must never be the only copy;
-- **pin the rclone version** and bump it deliberately, never automatically;
-- treat every `BackupAgentError` as an incident, not noise: it carries rclone's stderr;
-- prove a restore after any rclone bump, before trusting the next upload.
-
-A second transport (Proton's own `proton-drive` CLI, which is first-party but ships a closed binary)
-is the planned fallback behind the same agent interface if the beta backend bites.
-
-## Known limits (0.1.0)
-
-- rclone's `protondrive` backend defines what is possible; if Proton changes something, the failure
-  appears as a `BackupAgentError` carrying rclone's own stderr in the HA log.
-- No deduplication of retried uploads — Home Assistant's timestamped filenames already disambiguate.
-- No orphan sweep: a sidecar whose archive was deleted out of band is ignored, never removed.
-- One location per config entry; add the integration again for a second Proton folder.
-
-## Development
-
-```sh
-python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements_test.txt
-python3 -m pytest tests -q
-python3 -m ruff check .
-scripts/sync_manifest_urls.py --check   # manifest URLs match the git remote
-```
-
-The agent contract this implements lives in `homeassistant/components/backup/agent.py`; when core
-changes it, that file is the reference — not this README.
+| Path | What it is |
+|---|---|
+| `addon/` | the Supervisor app: Proton's CLI, the session, the panel, the HTTP contract |
+| `custom_components/proton_backup/` | the Home Assistant integration: a `backup` platform with one agent per paired app |
+| `sidecar/` | an earlier transport experiment, a Node service around Proton's CLI; not on the install path |
+| `docs/ARCHITECTURE.md` | how the two pieces fit, what each owns, and where a failure surfaces |
+| `bin/verify.sh` | this repository's own gate, run by the land path and by CI |
+| `scripts/pre_publication_check.sh` | scans the working tree and the pushed tree for secrets before anything goes public |
 
 ## Licence
 

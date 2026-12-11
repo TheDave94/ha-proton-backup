@@ -12,6 +12,7 @@ What it does:
   /login            starts `proton-drive auth login`, shows the URL Proton prints, keeps the process
   /backup           asks Supervisor for a backup, then uploads it to Proton
   /download/{name}  streams a copy back (restore is done from the HA backups screen)
+  /verify/{name}    downloads the newest copy back and proves it parses as an archive
   /delete/{name}    removes a copy from Proton only
 
 Nothing in this file deletes anything from Home Assistant. A backup tool that removes backups on its own
@@ -21,6 +22,7 @@ is how people lose backups.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import os
@@ -58,6 +60,38 @@ DATA = Path(os.environ.get("DATA_DIR", "/data"))
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": [], "at": 0.0}
+
+#: When Home Assistant last made an authenticated call. Only the panel reads it, to say whether the
+#: integration has been paired: the app can state that as a fact instead of guessing from the entry list.
+PAIRED_AT = 0.0
+
+_APP_INFO: dict[str, Any] = {}
+
+
+def _note_pairing() -> None:
+    global PAIRED_AT
+    PAIRED_AT = time.time()
+
+
+def app_version() -> str:
+    """The version Supervisor actually installed.
+
+    The image sets no ADDON_VERSION (addon/Dockerfile), and the old fallback printed "0.1.7" on every
+    panel whatever was installed. Supervisor knows, so ask it once and keep the answer.
+    """
+    env = os.environ.get("ADDON_VERSION", "").strip()
+    if env:
+        return env
+    if not _APP_INFO:
+        version = ""
+        status, payload = supervisor("/addons/self/info")
+        if status == 200:
+            try:
+                version = str((json.loads(payload).get("data") or {}).get("version") or "")
+            except (json.JSONDecodeError, AttributeError):
+                version = ""
+        _APP_INFO["version"] = version
+    return str(_APP_INFO.get("version") or "")
 
 
 def api_token() -> str:
@@ -186,6 +220,23 @@ def _unwrap(value: Any) -> Any:
     return value
 
 
+def _why(stderr: str) -> str:
+    """Turn Proton's stderr into the shortest sentence that names the next action.
+
+    The CLI's own words are kept when they are not one of the three failures that have a fix; anything
+    else is left to the app log.
+    """
+    text = " ".join((stderr or "").split())
+    low = text.lower()
+    if "auth" in low or "login" in low or "session" in low:
+        return "the Proton session is not valid any more"
+    if "not found" in low:
+        return "the folder is not in Proton Drive any more"
+    if "quota" in low or "storage" in low or "space" in low:
+        return "the Proton Drive has no room left"
+    return text[:200] or "Proton gave no reason"
+
+
 def proton_files() -> list[dict]:
     ensure_folder()
     res = cli(["filesystem", "list", f"/my-files/{FOLDER}", "--json"], timeout=120)
@@ -251,7 +302,10 @@ def login_worker() -> None:
             text=True,
         )
     except FileNotFoundError:
-        LOGIN.update({"state": "error", "error": "proton-drive CLI is missing from the image"})
+        LOGIN.update(
+            {"state": "error", "error": "The Proton CLI is missing from this app image. Reinstall the app "
+                                        "in Settings \u2192 Apps; the app log has the details."}
+        )
         return
 
     seen_url = False
@@ -286,13 +340,16 @@ def login_worker() -> None:
             LOGIN.update({"state": "done", "error": None})
         else:
             LOGIN.update(
-                {"state": "exited", "error": f"sign-in reported success, but the folder did not open: "
-                                             f"{check.stderr.strip()[:200]}"}
+                {"state": "exited", "error": f"Proton reported success, but the backup folder did not "
+                                             f"open ({check.stderr.strip()[:200]}). Sign in again."}
             )
     else:
         # Exiting zero is not success: the CLI can close without Proton having confirmed anything, and
         # treating that as "done" is how a user is told they are signed in when they are not.
-        LOGIN.update({"state": "exited", "error": f"sign-in exited {code} without confirmation"})
+        LOGIN.update(
+            {"state": "exited", "error": f"Sign-in exited with code {code} before Proton confirmed "
+                                         f"anything. Press the button again."}
+        )
 
 
 def prune() -> list[str]:
@@ -357,6 +414,56 @@ SCRIPT = """<script>
   fetch('status', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
     if (s.state === 'starting' || s.state === 'awaiting-browser') { steer(null); }
   }).catch(function () {});
+
+  // Copy the pairing code. The panel runs inside Home Assistant's ingress frame, where the clipboard API
+  // can be refused; when it is, the code is selected instead so one keystroke finishes the job.
+  window.copyCode = function (btn) {
+    var el = document.getElementById('paircode');
+    if (!el) { return; }
+    var label = 'Copy code';
+    function done(text) {
+      btn.textContent = text;
+      setTimeout(function () { btn.textContent = label; }, 2000);
+    }
+    function fallback() {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      done('Press Ctrl+C');
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(el.textContent.trim()).then(function () { done('Copied'); }).catch(fallback);
+    } else {
+      fallback();
+    }
+  };
+
+  // Read the newest copy back from Proton and say what it contains. A copy nobody has read back is not
+  // yet a backup, and the answer is only worth showing when it comes from Proton's bytes, not ours.
+  window.verifyCopy = function (btn) {
+    var out = document.getElementById('verifyout');
+    if (!out) { return; }
+    btn.disabled = true;
+    out.textContent = 'Reading the newest copy back from Proton\\u2026';
+    fetch('verify', {cache: 'no-store'}).then(function (r) {
+      return r.json().then(function (body) { return {status: r.status, body: body}; });
+    }).then(function (res) {
+      var b = res.body || {};
+      if (res.status !== 200) {
+        out.textContent = 'Not verified: ' + (b.error || ('HTTP ' + res.status)) +
+          '. Sign in again, then retry; the app log has the full message.';
+        return;
+      }
+      var mb = (b.size / (1024 * 1024)).toFixed(1);
+      out.textContent = b.name + ' \\u00b7 ' + mb + ' MB \\u00b7 ' + b.format + ' \\u00b7 ' +
+        b.members + ' members \\u00b7 sha256 ' + b.sha256 +
+        (b.readable ? '' : ' \\u00b7 not readable: treat this as a copy, not a backup');
+    }).catch(function () {
+      out.textContent = 'Not verified: the app did not answer. Reload the panel and retry.';
+    }).then(function () { btn.disabled = false; });
+  };
 })();
 </script>"""
 
@@ -389,7 +496,10 @@ PAGE = """<!doctype html>
  button {{ font:inherit; font-weight:600; padding:.62rem 1.05rem; border-radius:.6rem;
            border:1px solid transparent; background:var(--brand); color:#fff; cursor:pointer; }}
  button.secondary {{ background:transparent; color:var(--ink); border-color:var(--line); }}
+ button[disabled] {{ opacity:.55; cursor:default; }}
  a {{ color:var(--brand); }}
+ a.button {{ display:inline-block; font-weight:600; padding:.55rem .95rem; border-radius:.6rem;
+             background:var(--brand); color:#fff; text-decoration:none; }}
  code {{ background:rgba(127,127,127,.15); padding:.1rem .35rem; border-radius:.3rem; font-size:.92em; }}
  pre {{ background:rgba(127,127,127,.12); padding:.75rem; border-radius:.5rem; overflow:auto;
         font-size:.82rem; max-height:12rem; }}
@@ -398,16 +508,21 @@ PAGE = """<!doctype html>
  .files li {{ display:flex; justify-content:space-between; gap:1rem; align-items:baseline; }}
  .fn {{ overflow-wrap:anywhere; }}
  .err {{ border-left:3px solid var(--bad); padding-left:.8rem; }}
+ .notice {{ border-left:3px solid var(--brand); margin:0 0 1rem; padding:.15rem 0 .15rem .8rem;
+            overflow-wrap:anywhere; }}
+ .codebox {{ display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.7rem 0 0; }}
+ .codebox code {{ font-size:1.05rem; letter-spacing:.03em; padding:.45rem .6rem; }}
  footer {{ color:var(--muted); font-size:.82rem; margin-top:1.5rem; }}
 </style>
 <main>
  <h1>Proton Drive Backup</h1>
  <p class="sub">Keeps copies of your Home Assistant backups in Proton Drive.</p>
+ {notice}
 
  <section class="card">
   <div class="row">
    <div>
-    <h2>Proton account</h2>
+    <h2>Step 1 &middot; Proton account</h2>
     <p class="pill"><span class="dot {dot}"></span>{state_word}</p>
     <p class="muted">{state_hint}</p>
    </div>
@@ -418,18 +533,42 @@ PAGE = """<!doctype html>
 
  <section class="card">
   <div class="row">
+   <div>
+    <h2>Step 2 &middot; Home Assistant integration</h2>
+    <p class="muted">{pair_status}</p>
+   </div>
+   <a class="button" href="/config/integrations/dashboard" target="_top">Open Devices &amp; services</a>
+  </div>
+  <p class="muted">There, add <b>Proton Drive Backup</b> and paste this code when it asks. The code is not
+  your Proton password: this app keeps the Proton session, Home Assistant keeps only the code.</p>
+  <div class="codebox">
+   <code id="paircode">{pairing}</code>
+   <button class="secondary" type="button" onclick="copyCode(this)">Copy code</button>
+  </div>
+ </section>
+
+ <section class="card">
+  <div class="row">
+   <div>
+    <h2>Step 3 &middot; Use it for backups</h2>
+    <p class="muted">In Backups, open the menu (&hellip;) &rarr; Settings &rarr; Locations and turn on
+    <b>Proton Drive</b>. It then appears next to the local location for every backup Home Assistant
+    makes.</p>
+   </div>
+   <a class="button" href="/config/backups" target="_top">Open Backups</a>
+  </div>
+ </section>
+
+ <section class="card">
+  <div class="row">
    <div><h2>Copies in Proton Drive</h2><p class="muted">{folder_path}</p></div>
    {backup_action}
   </div>
   {file_list}
- </section>
-
- <section class="card">
-  <h2>Home Assistant integration</h2>
-  <p class="muted">Add <b>Proton Drive Backup</b> in Home Assistant (Marketplace or HACS), then paste this
-  code when it asks. That makes Proton a backup location in Home Assistant while this app keeps the Proton
-  session.</p>
-  <p><code>{pairing}</code></p>
+  <div class="row" style="margin-top:1rem; align-items:flex-start">
+   {verify_action}
+   <p id="verifyout" class="muted" style="margin:0; flex:1 1 18rem"></p>
+  </div>
  </section>
 
  <section class="card">
@@ -441,12 +580,48 @@ PAGE = """<!doctype html>
  <footer>Proton Drive Backup {version} &middot; the Proton session is stored on this app's own data
  volume, so Home Assistant never holds your password.</footer>
 </main>
+{script}
 </html>"""
 
 
 def name_for(item: dict) -> str:
-    """URL-safe file name for the per-file links."""
-    return str(item["name"]).replace(" ", "%20")
+    """URL-safe file name for the per-file links.
+
+    Only spaces were encoded before, so a copy whose name held "%", "?" or "#" produced a link that did
+    not point at it; and the download route passed the encoded name straight to the CLI, which meant a name
+    with a space could never be downloaded from the panel.
+    """
+    return urllib.parse.quote(str(item["name"]), safe="")
+
+
+def human_size(value: object) -> str:
+    """Bytes as the operator reads them.
+
+    Proton reports a plain integer; showing "412918384 B" made people open a calculator to learn whether
+    a copy was the whole archive.
+    """
+    try:
+        size = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return ""
+
+
+def ago(seconds: float) -> str:
+    """How long ago Home Assistant last talked to this app, in words rather than a timestamp."""
+    if seconds < 90:
+        return "just now"
+    minutes = seconds / 60
+    if minutes < 60:
+        return f"{int(minutes)} minutes ago"
+    hours = minutes / 60
+    if hours < 24:
+        return f"{int(hours)} hours ago"
+    return f"{int(hours / 24)} days ago"
 
 
 def render(message: str = "", base: str = "") -> bytes:
@@ -454,7 +629,8 @@ def render(message: str = "", base: str = "") -> bytes:
 
     The first version used the same wording whether or not you were signed in, which reads as broken to
     someone who has just finished signing in. Every element here is chosen per state: status word, hint,
-    action and detail.
+    action and detail. The page is also the product's own checklist: the steps a new install has to pass
+    are numbered in the order a user meets them, and each one carries the link that does it.
     """
     authed = signed_in()
     state = str(LOGIN["state"])
@@ -476,7 +652,7 @@ def render(message: str = "", base: str = "") -> bytes:
 
     if authed:
         dot, state_word = "ok", "Connected"
-        state_hint = "Your Proton account is signed in. Copies made here go straight to your Drive."
+        state_hint = "Signed in. Copies made here go straight to your own Drive folder."
         primary, detail = "", ""
     elif state in {"starting", "awaiting-browser"}:
         dot, state_word = "wait", "Waiting for Proton"
@@ -486,23 +662,31 @@ def render(message: str = "", base: str = "") -> bytes:
         )
         primary = ""
         detail = (
-            f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
-            "Open the sign-in page again</a></p>"
+            f"<p><a href=\"{html.escape(str(LOGIN['url']))}\" target=\"_blank\" "
+            "rel=\"noopener noreferrer\">Open the sign-in page again</a></p>"
             if LOGIN["url"]
             else "<p class=\"muted\">Asking Proton for a sign-in page&hellip;</p>"
-        ) + (f"<pre>{tail}</pre>" if tail else "")
+        ) + (f"<pre>{html.escape(tail)}</pre>" if tail else "")
     elif state in {"exited", "error"}:
         dot, state_word = "bad", "Not connected"
-        state_hint = "The last sign-in did not finish, so nothing can be uploaded yet."
-        primary = "<form method=\"post\" action=\"login\"><button>Try signing in again</button></form>"
+        state_hint = "The last sign-in did not finish, so nothing is uploaded yet. Sign in again below."
+        primary = (
+            "<form method=\"post\" action=\"login\" id=\"loginform\">"
+            "<button>Sign in to Proton again</button></form>"
+        )
         link = (
-            f"<p>Sign-in page: <a href=\"{LOGIN['url']}\" target=\"_blank\" "
-            f"rel=\"noopener noreferrer\">{LOGIN['url']}</a></p>"
+            f"<p>Sign-in page: <a href=\"{html.escape(str(LOGIN['url']))}\" target=\"_blank\" "
+            f"rel=\"noopener noreferrer\">{html.escape(str(LOGIN['url']))}</a></p>"
             if LOGIN["url"]
             else ""
         )
-        error = str(LOGIN.get("error") or "")
-        detail = f"<div class=\"err\">{link}{f'<pre>{error}</pre>' if error else ''}</div>" if (link or error) else ""
+        error = html.escape(str(LOGIN.get("error") or ""))
+        detail = (
+            f"<div class=\"err\">{link}{f'<pre>{error}</pre>' if error else ''}"
+            "<p class=\"muted\">If it fails the same way, the app log has Proton's full message.</p></div>"
+            if (link or error)
+            else ""
+        )
     else:
         dot, state_word = "", "Not connected"
         state_hint = (
@@ -511,7 +695,7 @@ def render(message: str = "", base: str = "") -> bytes:
         )
         primary = (
             "<form method=\"post\" action=\"login\" id=\"loginform\">"
-            "<button>Sign in to Proton</button></form>" + SCRIPT
+            "<button>Sign in to Proton</button></form>"
         )
         detail = ""
 
@@ -521,10 +705,16 @@ def render(message: str = "", base: str = "") -> bytes:
         else "<button class=\"secondary\" disabled title=\"Sign in first\">Back up now</button>"
     )
 
+    verify_action = (
+        "<button class=\"secondary\" type=\"button\" onclick=\"verifyCopy(this)\">Verify newest copy</button>"
+        if authed
+        else ""
+    )
+
     if files:
         listing = "<ul class=\"files\">" + "".join(
-            f"<li><span class=\"fn\"><code>{name_for(f)}</code></span>"
-            f"<span class=\"muted\">{f['size']} B</span>"
+            f"<li><span class=\"fn\"><code>{html.escape(str(f['name']))}</code></span>"
+            f"<span class=\"muted\">{human_size(f['size'])}</span>"
             f"<a href=\"download/{name_for(f)}\">download</a> "
             f"<a href=\"delete/{name_for(f)}\" "
             f"onclick=\"return confirm('Remove this copy from Proton Drive only?')\">remove</a></li>"
@@ -537,6 +727,14 @@ def render(message: str = "", base: str = "") -> bytes:
     else:
         listing = "<p class=\"muted\">Nothing to show until the account is connected.</p>"
 
+    # Whether the integration has ever called this app is a fact this app can state without guessing: every
+    # authenticated request is recorded. Saying "not used yet" is what turns the panel into a checklist.
+    pair_status = (
+        f"Home Assistant is paired with this app; it last contacted it {ago(time.time() - PAIRED_AT)}."
+        if PAIRED_AT
+        else "Home Assistant has not contacted this app since it started. That is what step 2 does."
+    )
+
     return PAGE.format(
         dot=dot,
         state_word=state_word,
@@ -544,10 +742,14 @@ def render(message: str = "", base: str = "") -> bytes:
         primary_action=primary,
         state_detail=detail,
         backup_action=backup_action,
+        verify_action=verify_action,
         file_list=listing,
+        notice=f"<p class=\"notice\">{html.escape(message)}</p>" if message else "",
+        pair_status=pair_status,
         pairing=api_token(),
-        folder_path=f"Folder: <code>/my-files/{FOLDER}</code>",
-        version=os.environ.get("ADDON_VERSION", "0.1.7"),
+        folder_path=f"Folder: <code>/my-files/{html.escape(FOLDER)}</code>",
+        version=app_version(),
+        script=SCRIPT,
     ).encode()
 
 
@@ -590,11 +792,12 @@ class Handler(BaseHTTPRequestHandler):
         if rel.startswith("/v1/"):
             if not _authorised(self.headers.get("Authorization")):
                 return self._send(401, b'{"error":"unauthorised"}', "application/json")
+            _note_pairing()
             if rel == "/v1/list":
                 body = json.dumps({"files": proton_files()}).encode()
                 return self._send(200, body, "application/json")
             if rel.startswith("/v1/files/"):
-                name = rel.split("/v1/files/", 1)[1]
+                name = urllib.parse.unquote(rel.split("/v1/files/", 1)[1])
                 if "/" in name or name.startswith("."):
                     return self._send(400, b'{"error":"bad name"}', "application/json")
                 # Download into a fresh directory and stream whatever lands there. Downloading straight to a
@@ -673,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
         if rel.startswith("/download/"):
-            name = rel.split("/download/", 1)[1]
+            name = urllib.parse.unquote(rel.split("/download/", 1)[1])
             if "/" in name or name.startswith("."):
                 return self._send(400, b"bad name")
             staging = Path(tempfile.mkdtemp(dir=DATA))
@@ -694,7 +897,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
         if rel.startswith("/delete/"):
-            name = rel.split("/delete/", 1)[1]
+            name = urllib.parse.unquote(rel.split("/delete/", 1)[1])
             if "/" in name or name.startswith("."):
                 return self._send(400, b"bad name")
             # Deleting a copy in Proton only. A Home Assistant backup is never touched from here.
@@ -712,7 +915,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b'{"error":"not found"}', "application/json")
         if not _authorised(self.headers.get("Authorization")):
             return self._send(401, b'{"error":"unauthorised"}', "application/json")
-        name = rel.split("/v1/files/", 1)[1]
+        _note_pairing()
+        name = urllib.parse.unquote(rel.split("/v1/files/", 1)[1])
         if "/" in name or name.startswith("."):
             return self._send(400, b'{"error":"bad name"}', "application/json")
 
@@ -736,7 +940,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b'{"error":"not found"}', "application/json")
         if not _authorised(self.headers.get("Authorization")):
             return self._send(401, b'{"error":"unauthorised"}', "application/json")
-        name = rel.split("/v1/files/", 1)[1]
+        _note_pairing()
+        name = urllib.parse.unquote(rel.split("/v1/files/", 1)[1])
         cli(["filesystem", "trash", f"/my-files/{FOLDER}/{name}"], timeout=300)
         return self._send(200, b'{"ok":true}', "application/json")
 
@@ -762,13 +967,21 @@ class Handler(BaseHTTPRequestHandler):
             if status not in {200, 201}:
                 detail = payload.decode("utf-8", "replace")[:300] if isinstance(payload, bytes) else str(payload)
                 if status == 0:
-                    detail = "Supervisor is not reachable from this app (no API access or not running under Supervisor)."
+                    detail = (
+                        "Supervisor is not reachable from this app, so no backup was requested. Restart the "
+                        "app in Settings \u2192 Apps and try again."
+                    )
                 elif status == 403:
                     detail = (
-                        "Supervisor refused with 403 Forbidden. The app's hassio_role must be at least "
-                        "'backup' for the /backups API; update the app to 0.1.5 or later. Sup"
+                        "Supervisor refused with 403 Forbidden: the app needs hassio_role 'backup' to ask "
+                        "for one. Update the app in Settings \u2192 Apps, then try again."
                     )
-                return self._send(200, render(f"Home Assistant refused the backup: {detail}", base=base))
+                else:
+                    detail = (
+                        f"Home Assistant answered {status} ({detail}). Read Settings \u2192 System \u2192 Logs, "
+                        f"then try again."
+                    )
+                return self._send(200, render(detail, base=base))
             slug = ""
             try:
                 data = json.loads(payload)
@@ -776,19 +989,40 @@ class Handler(BaseHTTPRequestHandler):
             except (json.JSONDecodeError, AttributeError):
                 pass
             if not slug:
-                return self._send(200, render("backup started but no slug came back", base=base))
+                return self._send(
+                    200,
+                    render(
+                        "Home Assistant started a backup but named none, so there was nothing to upload. "
+                        "Run the backup from Settings \u2192 System \u2192 Backups instead.",
+                        base=base,
+                    ),
+                )
             archive = DATA / "download" / f"{slug}.tar"
             archive.parent.mkdir(parents=True, exist_ok=True)
             code, blob = supervisor(f"/backups/{slug}/download")
             if code != 200:
-                return self._send(200, render(f"download failed: HTTP {code}", base=base))
+                return self._send(
+                    200,
+                    render(
+                        f"Home Assistant would not hand over the archive (HTTP {code}). The backup exists "
+                        f"in Home Assistant; try again, or download it from Settings \u2192 System \u2192 Backups.",
+                        base=base,
+                    ),
+                )
             archive.write_bytes(blob)
             up = cli(["filesystem", "upload", "--skip-thumbnails", str(archive), f"/my-files/{FOLDER}"], timeout=7200)
             shutil.rmtree(archive.parent, ignore_errors=True)
             if up.returncode != 0:
-                return self._send(200, render(f"upload to Proton failed: {up.stderr[:300]}", base=base))
+                return self._send(
+                    200,
+                    render(
+                        f"Home Assistant made the backup, but Proton refused the upload: "
+                        f"{_why(up.stderr)}. Sign in again above, then press Back up now.",
+                        base=base,
+                    ),
+                )
             removed = prune()
-            note = f"uploaded {slug}." + (f" pruned: {', '.join(removed)}" if removed else "")
+            note = f"Uploaded {slug}." + (f" Retention moved {len(removed)} older copies to the trash." if removed else "")
             return self._send(200, render(note, base=base))
         return self._send(404, b"not found")
 
