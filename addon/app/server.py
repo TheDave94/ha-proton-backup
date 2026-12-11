@@ -217,13 +217,23 @@ def install_integration(
     target = target or CONFIG_ROOT / "custom_components" / "proton_backup"
     if not source.exists():
         return "integration bundle missing from the image"
+    integrations = CONFIG_ROOT / "custom_components"
+    if integrations.is_dir():
+        for stale in integrations.glob(f"{target.name}.bak-*"):
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+                print(f"removed {stale.name}: Home Assistant imports every folder under custom_components", flush=True)
     bundled = _version_of(source)
     installed = _version_of(target) if target.exists() else None
     if installed is not None and bundled is not None and installed >= bundled:
         return f"integration already present at {target} ({'.'.join(map(str, installed))})"
     try:
         if target.exists():
-            keep = target.with_name(f"{target.name}.bak-{'.'.join(map(str, installed or (0,)))}")
+            # The copy kept must live outside custom_components: Home Assistant's loader imports every
+            # directory it finds there, so `proton_backup.bak-0.6.5` becomes the module
+            # custom_components.proton_backup.bak-0 and the whole integration fails to load.
+            keep = CONFIG_ROOT / ".proton_backup_previous" / f"{target.name}-{'.'.join(map(str, installed or (0,)))}"
+            keep.parent.mkdir(parents=True, exist_ok=True)
             if keep.exists():
                 shutil.rmtree(keep)
             shutil.move(str(target), str(keep))
