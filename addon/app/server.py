@@ -21,6 +21,7 @@ is how people lose backups.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -41,8 +42,9 @@ KEEP_AUTOMATIC = int(os.environ.get("KEEP_AUTOMATIC", "7"))
 KEEP_OTHER = int(os.environ.get("KEEP_OTHER", "3"))
 CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
+_LOGGER = logging.getLogger(__name__)
 
-LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": []}
+LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": [], "at": 0.0}
 
 
 def api_token() -> str:
@@ -162,7 +164,7 @@ def login_worker() -> None:
             del log[:-20]
         match = re.search(r"https?://\S+", line)
         if match and not seen_url:
-            LOGIN.update({"url": match.group(0), "state": "awaiting-browser"})
+            LOGIN.update({"url": match.group(0), "state": "awaiting-browser", "at": time.time()})
             seen_url = True
         # The CLI does not exit on success: it keeps event subscriptions running. Measured, not assumed -
         # `auth login` printed its URL and stayed alive, so the worker has to end it once Proton says yes.
@@ -344,8 +346,21 @@ def render(message: str = "", base: str = "") -> bytes:
     action and detail.
     """
     authed = signed_in()
-    files = proton_files() if authed else []
     state = str(LOGIN["state"])
+    if (
+        not authed
+        and state in {"awaiting-browser", "starting"}
+        and time.time() - float(LOGIN.get("at") or 0) > 180
+    ):
+        # Proton's links expire in minutes. Rather than show a stale one, throw it away and mint a fresh
+        # ticket as the page is opened, so an address on screen is always usable.
+        _LOGGER.info("sign-in ticket older than 180s: refreshing")
+        subprocess.run(["pkill", "-f", "auth login"], check=False)
+        LOGIN.update({"state": "idle", "url": None, "error": None, "log": [], "at": 0.0})
+        threading.Thread(target=login_worker, daemon=True).start()
+        time.sleep(1.2)
+        state = str(LOGIN["state"])
+    files = proton_files() if authed else []
     tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
 
     if authed:
