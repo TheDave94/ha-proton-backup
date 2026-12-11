@@ -286,11 +286,16 @@ def login_worker() -> None:
 
 def prune() -> list[str]:
     """Keep the newest N automatic and M other backups in Proton, and say what was removed."""
-    files = sorted(proton_files(), key=lambda f: f["modified"], reverse=True)
+    def _sort_key(item: dict) -> str:
+        value = _unwrap(item.get("modified", ""))
+        return value if isinstance(value, str) else str(value)
+
+    files = sorted(proton_files(), key=_sort_key, reverse=True)
     auto = [f for f in files if f["name"].startswith("Automatic")]
     other = [f for f in files if not f["name"].startswith("Automatic")]
     doomed = auto[KEEP_AUTOMATIC:] + other[KEEP_OTHER:]
     removed = []
+    print(f"prune: seen={len(files)} keep_auto={KEEP_AUTOMATIC} keep_other={KEEP_OTHER} doomed={len(doomed)}", flush=True)
     for item in doomed:
         res = cli(["filesystem", "delete", f"/my-files/{FOLDER}/{item['name']}"], timeout=300)
         if res.returncode == 0:
