@@ -69,6 +69,8 @@ LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": 
 #: When Home Assistant last made an authenticated call. Only the panel reads it, to say whether the
 #: integration has been paired: the app can state that as a fact instead of guessing from the entry list.
 PAIRED_AT = 0.0
+# Last outcome of the automatic pairing, shown on the panel and in /status.
+PAIR_STATUS = "not attempted yet"
 
 _APP_INFO: dict[str, Any] = {}
 
@@ -423,6 +425,67 @@ def integration_sync() -> str:
     return "identical" if differing == 0 else f"differs in {differing} file(s)"
 
 
+def pair_integration(attempt_note: str = "") -> tuple[bool, str]:
+    """Create the Home Assistant integration entry, using the code this app already holds.
+
+    The install is only one step if the app finishes it. Home Assistant has to restart before it knows the
+    new integration exists, so this runs in the background and retries: once the component appears, the
+    app answers its own pairing flow over the Core API with its own token - the user never copies a code.
+
+    It never touches an entry that already exists: a second entry would point at the same app twice.
+    """
+    if not integration_loaded():
+        return False, "waiting for Home Assistant to load the integration"
+    status, payload = supervisor("/core/api/config/config_entries/entry")
+    if status == 200:
+        try:
+            for entry in json.loads(payload):
+                if entry.get("domain") == "proton_backup":
+                    return True, "already paired"
+        except (json.JSONDecodeError, TypeError):
+            pass
+    status, payload = supervisor(
+        "/core/api/config/config_entries/flow", "POST", {"handler": "proton_backup"}
+    )
+    if status not in {200, 201}:
+        return False, f"Home Assistant refused to start the pairing flow ({status})"
+    try:
+        flow = json.loads(payload)
+    except json.JSONDecodeError:
+        return False, "the pairing flow answered with something unreadable"
+    status, payload = supervisor(
+        f"/core/api/config/config_entries/flow/{flow['flow_id']}",
+        "POST",
+        {"sidecar_token": api_token()},
+    )
+    if status not in {200, 201}:
+        return False, f"the pairing flow rejected the code ({status}): {payload[:120]!r}"
+    try:
+        result = json.loads(payload)
+    except json.JSONDecodeError:
+        return False, "the pairing flow answered with something unreadable"
+    if result.get("type") == "create_entry":
+        print("paired the Home Assistant integration automatically", flush=True)
+        return True, "paired"
+    return False, f"the pairing flow stopped at {result.get('errors') or result.get('step_id')}"
+
+
+def pairing_worker(attempts: int = 30) -> None:
+    """Keep trying to pair until Home Assistant has loaded the integration, then stop.
+
+    A restart is unavoidable after the files land, so the app cannot pair on its first start; one minute
+    apart for half an hour covers a restart the user makes whenever they get to it.
+    """
+    global PAIR_STATUS
+    for _attempt in range(attempts):
+        ok, message = pair_integration()
+        if ok:
+            PAIR_STATUS = message
+            return
+        PAIR_STATUS = message
+        time.sleep(60)
+
+
 def restart_core() -> tuple[bool, str]:
     """Restart Home Assistant, because no integration exists in the UI until Core has reloaded."""
     status, payload = supervisor("/core/api/services/homeassistant/restart", "POST", {})
@@ -694,8 +757,7 @@ PAGE = """<!doctype html>
    </div>
    <a class="button" href="/config/integrations/dashboard" target="_top">Open Devices &amp; services</a>
   </div>
-  <p class="muted">There, add <b>Proton Drive Backup</b> and paste this code when it asks. The code is not
-  your Proton password: this app keeps the Proton session, Home Assistant keeps only the code.</p>
+  <p class="muted">{pair_words}</p>
   <div class="codebox">
    <code id="paircode">{pairing}</code>
    <button class="secondary" type="button" onclick="copyCode(this)">Copy code</button>
@@ -890,6 +952,25 @@ def render(message: str = "", base: str = "") -> bytes:
         else "Home Assistant has not contacted this app since it started. That is what step 2 does."
     )
 
+    paired = PAIR_STATUS in {"paired", "already paired"} or bool(PAIRED_AT)
+    if paired:
+        pair_words = (
+            "Home Assistant paired itself with this app, so there is no code to copy. It is listed under "
+            "Devices &amp; services as <b>Proton Drive</b>."
+        )
+    elif PAIR_STATUS.startswith("waiting"):
+        pair_words = (
+            "The integration is on disk and not loaded yet. Restart Home Assistant above; this page pairs "
+            "itself once it is, usually within a minute, and then says so."
+        )
+    else:
+        pair_words = (
+            "Paste this code in <b>Devices &amp; services &rarr; Add integration &rarr; Proton Drive "
+            "Backup</b>. It is not your Proton password: the app keeps the Proton session, Home "
+            "Assistant keeps only the code. If you would rather not, press <b>Pair now</b> and this app "
+            "does it itself."
+        )
+
     if integration_loaded():
         setup_gate = ""
     elif INTEGRATION_STATUS.startswith(("integration already present", "integration installed")):
@@ -917,6 +998,7 @@ def render(message: str = "", base: str = "") -> bytes:
         file_list=listing,
         notice=f"<p class=\"notice\">{html.escape(message)}</p>" if message else "",
         pair_status=pair_status,
+        pair_words=pair_words,
         pairing=api_token(),
         folder_path=f"Folder: <code>/my-files/{html.escape(FOLDER)}</code>",
         integration_status=INTEGRATION_STATUS,
@@ -1017,6 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
                     "integration_loaded": integration_loaded(),
                     "integration_copy": integration_sync(),
                     "config_root": str(CONFIG_ROOT),
+                    "pairing": PAIR_STATUS,
                 }
             ).encode()
             return self._send(200, body, "application/json")
@@ -1142,6 +1225,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         base, rel = self._route()
+        if rel == "/pair":
+            global PAIR_STATUS
+            ok, message = pair_integration()
+            PAIR_STATUS = message
+            return self._send(200, render(message, base=base))
         if rel == "/restart-ha":
             ok, message = restart_core()
             return self._send(200 if ok else 502, render(message, base=base))
@@ -1229,5 +1317,8 @@ if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
     api_token()  # created once, kept in /data, shown on the panel for pairing
     INTEGRATION_STATUS = install_integration()
+    # Pairing can only succeed once Home Assistant has loaded the files above, which needs a restart the
+    # user makes when convenient; the worker keeps trying quietly until then.
+    threading.Thread(target=pairing_worker, daemon=True).start()
     print(f"proton-backup app listening on :{PORT}, folder /my-files/{FOLDER}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
