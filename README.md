@@ -75,11 +75,12 @@ directly, so losing or corrupting the local copy cannot take the offsite copy wi
 2. **Install the app** and sign in: **Settings → Apps → App Store → Proton Drive Backup → Install**,
    start it, open it, press **Sign in to Proton**, approve on the page Proton opens. The panel says
    **Connected** when the folder listing works, which is the only proof of a usable session.
-3. **Restart, then pair**: the app carries the integration and places it in `/config/custom_components`
-   on its first start, so there is nothing to download separately. Home Assistant only loads it after a
-   restart, and the app's page tells you when that is still owed (one button there does it). Then
-   **Settings → Devices & services → + Add integration → Proton Drive Backup** and paste the code shown
-   on the app's page under *Home Assistant integration*.
+3. **Restart once**: the app carries the integration and places it in `/config/custom_components` on its
+   first start, so there is nothing to download separately. Home Assistant only loads it after a restart,
+   and the app's page offers the button. **After that restart the app pairs the integration itself** — it
+   fills in Home Assistant's own setup dialog with the code it already holds, so there is no code to copy
+   and no integration to add by hand. If that has not happened a minute later, the code is on the panel
+   with a *Pair now* button.
 4. **Enable the location**: **Settings → System → Backups → ⋯ → Settings → Locations** → enable
    *Proton Drive*. Then let a backup run, scheduled or **Back up now** on the panel.
 
