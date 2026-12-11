@@ -994,6 +994,16 @@ class Handler(BaseHTTPRequestHandler):
                     shutil.rmtree(staging, ignore_errors=True)
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
+        if rel.startswith("/config-file/"):
+            # The mirrored YAML, as text, for whoever keeps the copy. Only the files this project mirrors
+            # are served, and secrets.yaml never is: the manifest reports its size instead.
+            wanted = urllib.parse.unquote(rel.split("/config-file/", 1)[1])
+            if wanted not in CONFIG_FILES or wanted == "secrets.yaml":
+                return self._send(404, b'{"error":"not an exported file"}', "application/json")
+            path = CONFIG_ROOT / wanted
+            if not path.is_file():
+                return self._send(404, b'{"error":"absent"}', "application/json")
+            return self._send(200, path.read_bytes(), "text/plain; charset=utf-8")
         if rel == "/config-manifest":
             # Bearer-authenticated like every other route: this states the shape of the config, not its
             # contents, and it is how the repository proves a copy is current without moving 40 KB around.
