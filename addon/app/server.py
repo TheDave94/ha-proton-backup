@@ -553,10 +553,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         base, rel = self._route()
-        if rel == "/login":
-            if LOGIN["state"] not in {"starting", "awaiting-browser"}:
-                threading.Thread(target=login_worker, daemon=True).start()
+        if rel.startswith("/login"):
+            if "restart=1" in rel and LOGIN["state"] in {"starting", "awaiting-browser"}:
+                # Proton's sign-in links expire; a stale one leaves the CLI waiting forever. Kill it and
+                # start again rather than hand the operator a link that no longer works.
+                subprocess.run(["pkill", "-f", "auth login"], check=False)
+                LOGIN.update({"state": "idle", "url": None, "error": None, "log": []})
                 time.sleep(1.0)
+            if LOGIN["state"] not in {"starting", "awaiting-browser", "done"}:
+                threading.Thread(target=login_worker, daemon=True).start()
+                time.sleep(1.2)
             return self._send(200, render(base=base))
         if rel == "/backup":
             status, payload = supervisor("/backups", method="POST", body={"name": "Proton offsite"})
