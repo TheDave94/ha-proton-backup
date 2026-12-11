@@ -15,6 +15,9 @@ from homeassistant.core import HomeAssistant
 
 from .backup import async_notify_agents_changed
 from .const import (
+    CONF_TRANSPORT,
+    DEFAULT_TRANSPORT,
+    TRANSPORT_SIDECAR,
     CONF_RCLONE_BIN,
     CONF_RCLONE_CONF,
     DOMAIN,
@@ -29,6 +32,13 @@ _LOGGER = logging.getLogger(__name__)
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Validate the token file and binary once, then let the backup agent take over."""
+    # The paired-app transport keeps nothing on disk here: the session lives in the app. Validating rclone
+    # files for it was why a freshly paired entry came up as setup_error.
+    if entry.data.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_SIDECAR:
+        _LOGGER.debug("%s paired with %s", DOMAIN, entry.data.get("sidecar_url"))
+        async_notify_agents_changed(hass)
+        return True
+
     base = Path(hass.config.path(STORAGE_SUBDIR))
     ensure_private_dir(base)
 
