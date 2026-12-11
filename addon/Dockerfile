@@ -23,6 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY app ./app
+# The integration ships inside the app so a single install delivers both halves.
+COPY integration ./integration
 
 ENV PYTHONUNBUFFERED=1 \
     PROTON_DRIVE_CACHE_DIR=/data \

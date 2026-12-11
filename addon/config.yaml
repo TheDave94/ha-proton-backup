@@ -1,5 +1,5 @@
 name: "Proton Drive Backup"
-version: "0.4.0"
+version: "0.5.0"
 slug: proton_drive_backup
 description: >-
   Offsite Home Assistant backups in Proton Drive, signed in through Proton's own browser flow.
@@ -23,6 +23,9 @@ hassio_api: true
 hassio_role: backup
 map:
   - type: backup
+    read_only: false
+  # Needed to place the bundled integration into /config/custom_components on first start.
+  - type: homeassistant_config
     read_only: false
 options:
   folder: HomeAssistant

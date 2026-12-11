@@ -77,6 +77,11 @@ else
   printf 'SKIP agent invariants: tests/test_backup_agent.py not in this tree\n'
 fi
 
+step "the app ships the canonical integration"
+# The app installs the integration for the user, so a copy of it lives in addon/. Two hand-kept copies drift;
+# this leg is what makes the shipped one prove it is the reviewed one.
+python3 scripts/sync_integration_into_addon.py --check || bad "addon/integration != custom_components/proton_backup"
+
 step "node parses"
 node_files=$(ls sidecar/src/*.mjs 2>/dev/null || true)
 if [ -z "$node_files" ]; then

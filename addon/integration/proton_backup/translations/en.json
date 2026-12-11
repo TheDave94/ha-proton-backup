@@ -1,0 +1,25 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Proton Drive Backup",
+        "description": "Paste the pairing code from the Proton Drive Backup app. The app keeps your Proton session, so Home Assistant never stores your Proton password.\n\n{app_status}",
+        "data": {
+          "sidecar_token": "Pairing code"
+        },
+        "data_description": {
+          "sidecar_token": "Shown in the app's panel, under \"Home Assistant integration\". It is not your Proton password; delete /data/api_token in the app to replace it."
+        }
+      }
+    },
+    "error": {
+      "code_required": "Paste the code first: open the Proton Drive Backup app's panel and copy the code from under \"Home Assistant integration\".",
+      "no_app": "The app did not answer, so there is nothing to pair with. Install or start Proton Drive Backup in Settings \u2192 Apps, then try again.",
+      "invalid_code": "The app refused that code. Copy it again from the app's panel under \"Home Assistant integration\" and paste it here.",
+      "app_error": "The app answered but could not read its copies ({detail}). Open the app's log in Settings \u2192 Apps \u2192 Proton Drive Backup \u2192 Log, then try again."
+    },
+    "abort": {
+      "already_configured": "This app is already a backup location. Open Settings \u2192 System \u2192 Backups to use it; a second entry would point at the same app."
+    }
+  }
+}

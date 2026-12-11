@@ -55,6 +55,7 @@ TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
 FOLDER = str(_OPTIONS.get("folder") or os.environ.get("FOLDER", "HomeAssistant"))
 KEEP_AUTOMATIC = int(_OPTIONS.get("keep_automatic") or os.environ.get("KEEP_AUTOMATIC", "7"))
 KEEP_OTHER = int(_OPTIONS.get("keep_other") or os.environ.get("KEEP_OTHER", "3"))
+INTEGRATION_STATUS = "integration not checked yet"
 CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 _LOGGER = logging.getLogger(__name__)
@@ -130,6 +131,27 @@ def signed_in() -> bool:
         return cli(["filesystem", "list", f"/my-files/{FOLDER}"], timeout=60).returncode == 0
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
+
+
+def install_integration() -> str:
+    """Place the bundled integration into Home Assistant, if it is not there yet.
+
+    This is what makes the install one step: the app store cannot install an integration and HACS cannot install
+    an app, so the app carries the integration and copies it into /config on first start. An existing copy is
+    never overwritten — updates stay with whichever store installed it.
+    """
+    source = Path("/app/integration/proton_backup")
+    target = Path("/config/custom_components/proton_backup")
+    if not source.exists():
+        return "integration bundle missing from the image"
+    if target.exists():
+        return f"integration already present at {target}"
+    try:
+        shutil.copytree(source, target)
+    except OSError as ex:
+        return f"could not place the integration: {ex}"
+    print(f"installed the integration into {target}; restart Home Assistant to load it", flush=True)
+    return f"integration installed into {target}"
 
 
 def ensure_folder() -> None:
@@ -279,6 +301,34 @@ def supervisor(path: str, method: str = "GET", body: dict | None = None) -> tupl
         # No Supervisor (a development run, or the API is refused): report empty rather than crash the
         # page. The status line then says what is wrong instead of the app dying under a proxy.
         return 0, b""
+
+
+def ha_components() -> list[str]:
+    """The integrations Core currently has loaded, read from its own config endpoint.
+
+    This is how the app knows whether the integration it just placed on disk is live yet: a file in
+    custom_components does nothing until Home Assistant restarts, and a user who is not told that sees a
+    missing integration and blames the install.
+    """
+    status, payload = supervisor("/core/api/config")
+    if status != 200:
+        return []
+    try:
+        return list(json.loads(payload).get("components", []))
+    except (json.JSONDecodeError, AttributeError):
+        return []
+
+
+def integration_loaded() -> bool:
+    return "proton_backup" in ha_components()
+
+
+def restart_core() -> tuple[bool, str]:
+    """Restart Home Assistant, because no integration exists in the UI until Core has reloaded."""
+    status, payload = supervisor("/core/api/services/homeassistant/restart", "POST", {})
+    if status in {200, 201}:
+        return True, "Home Assistant is restarting. This page comes back when it is up."
+    return False, f"Home Assistant did not accept the restart request ({status}): {payload[:200].decode(errors='replace')}"
 
 
 def ha_backups() -> list[dict]:
@@ -512,12 +562,17 @@ PAGE = """<!doctype html>
             overflow-wrap:anywhere; }}
  .codebox {{ display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin:.7rem 0 0; }}
  .codebox code {{ font-size:1.05rem; letter-spacing:.03em; padding:.45rem .6rem; }}
+ .gate {{ border-left:3px solid var(--brand); background:rgba(127,127,127,.08); padding:.8rem 1rem;
+          border-radius:.5rem; margin:0 0 1rem; }}
+ .gate.bad {{ border-left-color:var(--bad); }}
+ .gate form {{ margin:.6rem 0 0; }}
  footer {{ color:var(--muted); font-size:.82rem; margin-top:1.5rem; }}
 </style>
 <main>
  <h1>Proton Drive Backup</h1>
  <p class="sub">Keeps copies of your Home Assistant backups in Proton Drive.</p>
  {notice}
+ {setup_gate}
 
  <section class="card">
   <div class="row">
@@ -577,7 +632,7 @@ PAGE = """<!doctype html>
   copy, restore. This page never deletes a Home Assistant backup, only copies it has already uploaded.</p>
  </section>
 
- <footer>Proton Drive Backup {version} &middot; the Proton session is stored on this app's own data
+ <footer>{integration_status} \u00b7 Proton Drive Backup {version} &middot; the Proton session is stored on this app's own data
  volume, so Home Assistant never holds your password.</footer>
 </main>
 {script}
@@ -735,7 +790,23 @@ def render(message: str = "", base: str = "") -> bytes:
         else "Home Assistant has not contacted this app since it started. That is what step 2 does."
     )
 
+    if integration_loaded():
+        setup_gate = ""
+    elif INTEGRATION_STATUS.startswith(("integration already present", "integration installed")):
+        setup_gate = (
+            "<div class=\"gate\"><p><b>One restart left.</b> The integration is on disk and Home Assistant "
+            "has not loaded it yet, so it will not appear in Devices &amp; services until it does.</p>"
+            "<form method=\"post\" action=\"restart-ha\"><button>Restart Home Assistant</button></form></div>"
+        )
+    else:
+        setup_gate = (
+            f"<div class=\"gate bad\"><p>The app could not place the integration: "
+            f"{html.escape(INTEGRATION_STATUS)}. Install it through HACS instead, or copy "
+            "<code>custom_components/proton_backup</code> into <code>/config</code>.</p></div>"
+        )
+
     return PAGE.format(
+        setup_gate=setup_gate,
         dot=dot,
         state_word=state_word,
         state_hint=state_hint,
@@ -748,6 +819,7 @@ def render(message: str = "", base: str = "") -> bytes:
         pair_status=pair_status,
         pairing=api_token(),
         folder_path=f"Folder: <code>/my-files/{html.escape(FOLDER)}</code>",
+        integration_status=INTEGRATION_STATUS,
         version=app_version(),
         script=SCRIPT,
     ).encode()
@@ -823,7 +895,14 @@ class Handler(BaseHTTPRequestHandler):
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
         if rel == "/status":
-            body = json.dumps({"state": LOGIN["state"], "url": LOGIN["url"]}).encode()
+            body = json.dumps(
+                {
+                    "state": LOGIN["state"],
+                    "url": LOGIN["url"],
+                    "integration": INTEGRATION_STATUS,
+                    "integration_loaded": integration_loaded(),
+                }
+            ).encode()
             return self._send(200, body, "application/json")
         if rel == "/health":
             return self._send(200, b'{"ok":true}', "application/json")
@@ -947,6 +1026,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         base, rel = self._route()
+        if rel == "/restart-ha":
+            ok, message = restart_core()
+            return self._send(200 if ok else 502, render(message, base=base))
         if rel == "/prune":
             removed = prune()
             note = ("removed: " + ", ".join(removed)) if removed else "nothing to remove"
@@ -1030,5 +1112,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
     api_token()  # created once, kept in /data, shown on the panel for pairing
+    INTEGRATION_STATUS = install_integration()
     print(f"proton-backup app listening on :{PORT}, folder /my-files/{FOLDER}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
