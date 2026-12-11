@@ -85,7 +85,22 @@ def signed_in() -> bool:
         return False
 
 
+def ensure_folder() -> None:
+    """Create the backup folder if Proton does not have it yet.
+
+    First sign-in on a fresh account failed with "Node not found: HomeAssistant" — the folder was assumed
+    to exist. Creating it is one CLI call and turns a dead end into a working default.
+    """
+    probe = cli(["filesystem", "list", f"/my-files/{FOLDER}"], timeout=60)
+    if probe.returncode == 0:
+        return
+    if "not found" not in (probe.stderr or "").lower():
+        return
+    cli(["filesystem", "create-folder", "/my-files", FOLDER], timeout=120)
+
+
 def proton_files() -> list[dict]:
+    ensure_folder()
     res = cli(["filesystem", "list", f"/my-files/{FOLDER}", "--json"], timeout=120)
     if res.returncode != 0:
         return []
@@ -178,6 +193,7 @@ def login_worker() -> None:
     if saw_success:
         # The CLI can report success from a session file that Proton will not accept. Only a real call
         # settles it, so "done" means the folder listing worked.
+        ensure_folder()
         check = cli(["filesystem", "list", f"/my-files/{FOLDER}"], timeout=120)
         if check.returncode == 0:
             LOGIN.update({"state": "done", "error": None})
