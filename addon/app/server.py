@@ -100,6 +100,33 @@ def ensure_folder() -> None:
     cli(["filesystem", "create-folder", "/my-files", FOLDER], timeout=120)
 
 
+def _read_body(handler) -> bytes:
+    """Read a PUT body whether or not it announces a length.
+
+    Home Assistant streams the archive, and a streamed upload can arrive chunked. The first version only read
+    Content-Length, so a chunked body was left unread and the client failed with
+    "Not enough data to satisfy content length header".
+    """
+    if (handler.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+        chunks = []
+        while True:
+            line = handler.rfile.readline().strip()
+            if not line:
+                break
+            try:
+                size = int(line.split(b";")[0], 16)
+            except ValueError:
+                break
+            if size == 0:
+                handler.rfile.readline()
+                break
+            chunks.append(handler.rfile.read(size))
+            handler.rfile.readline()
+        return b"".join(chunks)
+    length = int(handler.headers.get("Content-Length") or 0)
+    return handler.rfile.read(length) if length else b""
+
+
 def _unwrap(value: Any) -> Any:
     """Proton's CLI prints some fields as {"ok": true, "value": ...}; take the value.
 
@@ -566,14 +593,9 @@ class Handler(BaseHTTPRequestHandler):
 
         spool = DATA / "upload" / name
         spool.parent.mkdir(parents=True, exist_ok=True)
-        remaining = int(self.headers.get("Content-Length") or 0)
+        body = _read_body(self)
         with open(spool, "wb") as fh:
-            while remaining > 0:
-                chunk = self.rfile.read(min(1024 * 256, remaining))
-                if not chunk:
-                    break
-                fh.write(chunk)
-                remaining -= len(chunk)
+            fh.write(body)
 
         if any(f["name"] == name for f in proton_files()):
             cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
