@@ -33,6 +33,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 PORT = int(os.environ.get("PORT", "8099"))
 SUPERVISOR = "http://supervisor"
@@ -99,6 +100,17 @@ def ensure_folder() -> None:
     cli(["filesystem", "create-folder", "/my-files", FOLDER], timeout=120)
 
 
+def _unwrap(value: Any) -> Any:
+    """Proton's CLI prints some fields as {"ok": true, "value": ...}; take the value.
+
+    Measured from a real listing: each name arrived as {'ok': True, 'value': 'Automatic_backup_….tar'}, which
+    is why the agent saw a dict where it expected a filename.
+    """
+    if isinstance(value, dict) and "value" in value:
+        return value["value"]
+    return value
+
+
 def proton_files() -> list[dict]:
     ensure_folder()
     res = cli(["filesystem", "list", f"/my-files/{FOLDER}", "--json"], timeout=120)
@@ -111,9 +123,9 @@ def proton_files() -> list[dict]:
     items = data if isinstance(data, list) else data.get("files", data.get("children", []))
     return [
         {
-            "name": item.get("name") or str(item.get("path", "")).split("/")[-1],
-            "size": item.get("size", 0),
-            "modified": item.get("modifiedTime") or item.get("modificationTime") or "",
+            "name": _unwrap(item.get("name")) or str(_unwrap(item.get("path", ""))).split("/")[-1],
+            "size": _unwrap(item.get("size", 0)),
+            "modified": _unwrap(item.get("modifiedTime") or item.get("modificationTime") or ""),
         }
         for item in items
         if not item.get("isFolder")
