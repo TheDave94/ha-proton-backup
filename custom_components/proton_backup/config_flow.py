@@ -33,6 +33,9 @@ _LOGGER = logging.getLogger(__name__)
 #: Where the app answers on the internal hassio network. Tried in order; the first that identifies itself
 #: as this app wins, so nobody has to know how Supervisor names a container.
 CANDIDATES = (
+    # The real slug on this install, read from Supervisor: 46571ea0_proton_drive_backup. The rest are the
+    # shapes the same name takes when the repository hash or the naming differs, tried in order.
+    "http://46571ea0-proton-drive-backup:8099",
     "http://local-proton-drive-backup:8099",
     "http://proton-drive-backup:8099",
     "http://proton_drive_backup:8099",
