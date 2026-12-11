@@ -20,6 +20,7 @@ is how people lose backups.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -27,10 +28,12 @@ import re
 import secrets
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -621,6 +624,47 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "application/json")
         if rel == "/health":
             return self._send(200, b'{"ok":true}', "application/json")
+        if rel.startswith("/verify"):
+            # Prove the stored copy is a real archive, using the bytes Proton returns — not the bytes we
+            # uploaded. A backup nobody has ever read back is a copy, not a backup.
+            wanted = rel.split("/verify/", 1)[1] if "/verify/" in rel else ""
+            files = proton_files()
+            archives = [f for f in files if str(f["name"]).endswith(".tar")]
+            target = next((f for f in archives if f["name"] == urllib.parse.unquote(wanted)), None)
+            if target is None and archives:
+                target = sorted(archives, key=lambda f: str(f.get("modified", "")), reverse=True)[0]
+            if target is None:
+                return self._send(400, b'{"error":"no archive stored"}', "application/json")
+            name = str(target["name"])
+            staging = Path(tempfile.mkdtemp(dir=DATA))
+            try:
+                res = cli(["filesystem", "download", f"/my-files/{FOLDER}/{name}", str(staging)], timeout=7200)
+                found = [f for f in staging.rglob("*") if f.is_file()]
+                if res.returncode != 0 or not found:
+                    return self._send(502, json.dumps({"error": res.stderr[:200]}).encode(), "application/json")
+                payload = found[0]
+                digest = hashlib.sha256()
+                with open(payload, "rb") as fh:
+                    for block in iter(lambda: fh.read(1024 * 1024), b""):
+                        digest.update(block)
+                members = 0
+                ok = True
+                try:
+                    with tarfile.open(payload, "r:gz") as tar:
+                        for _ in tar:
+                            members += 1
+                except Exception:
+                    ok = False
+                body = json.dumps({
+                    "name": name,
+                    "size": payload.stat().st_size,
+                    "sha256": digest.hexdigest(),
+                    "gzip_tar": ok,
+                    "members": members,
+                }).encode()
+                return self._send(200, body, "application/json")
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
         if rel.startswith("/download/"):
             name = rel.split("/download/", 1)[1]
             if "/" in name or name.startswith("."):
