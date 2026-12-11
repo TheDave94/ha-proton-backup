@@ -37,11 +37,19 @@ from pathlib import Path
 from typing import Any
 
 PORT = int(os.environ.get("PORT", "8099"))
+
+# Supervisor writes the user's options to /data/options.json — not to the environment. Reading only env
+# meant every setting silently stayed at its default, which is why a retention of 2 kept seven copies.
+_OPTIONS: dict[str, object] = {}
+try:
+    _OPTIONS = json.loads((Path(os.environ.get("DATA_DIR", "/data")) / "options.json").read_text())
+except (OSError, ValueError):
+    _OPTIONS = {}
 SUPERVISOR = "http://supervisor"
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
-FOLDER = os.environ.get("FOLDER", "HomeAssistant")
-KEEP_AUTOMATIC = int(os.environ.get("KEEP_AUTOMATIC", "7"))
-KEEP_OTHER = int(os.environ.get("KEEP_OTHER", "3"))
+FOLDER = str(_OPTIONS.get("folder") or os.environ.get("FOLDER", "HomeAssistant"))
+KEEP_AUTOMATIC = int(_OPTIONS.get("keep_automatic") or os.environ.get("KEEP_AUTOMATIC", "7"))
+KEEP_OTHER = int(_OPTIONS.get("keep_other") or os.environ.get("KEEP_OTHER", "3"))
 CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 _LOGGER = logging.getLogger(__name__)
