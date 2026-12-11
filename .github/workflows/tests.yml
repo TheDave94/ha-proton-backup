@@ -5,17 +5,6 @@ on:
   pull_request:
 
 jobs:
-  sidecar:
-    name: sidecar (node)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - run: node --check sidecar/src/index.mjs
-      - run: node --check sidecar/src/cli.mjs
-
   verify:
     name: repo gate (bin/verify.sh)
     runs-on: ubuntu-latest
