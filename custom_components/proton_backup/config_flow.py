@@ -33,7 +33,7 @@ from .const import (
     STORAGE_SUBDIR,
     TRANSPORT_CLI,
 )
-from .pcli import Cli, CliError, async_ensure_cli
+from .pcli import Cli, CliError, async_prepare_cli
 from .rclone import ensure_private_dir
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,7 +45,7 @@ async def _prepare(hass: HomeAssistant) -> tuple[Cli, Path]:
     base = Path(hass.config.path(STORAGE_SUBDIR))
     ensure_private_dir(base)
     session = async_get_clientsession(hass)
-    binary = await async_ensure_cli(session, hass, base / "proton-drive")
+    binary = await async_prepare_cli(session, hass, base)
     return Cli(binary, base), binary
 
 

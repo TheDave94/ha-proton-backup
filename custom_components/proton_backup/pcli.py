@@ -50,6 +50,23 @@ def arch_key() -> str:
     return _ARCH[key]
 
 
+async def async_prepare_cli(session: aiohttp.ClientSession, hass: Any, base: Path) -> Path:
+    """Return an executable CLI, trying `.storage` first and the config folder second.
+
+    Two locations because the first report of this integration was a 500 from a binary that was not where
+    the flow looked, with nothing in the log to say why. Both candidates are writable on a Home Assistant
+    install; if neither works, the message now names both attempts.
+    """
+    errors: list[str] = []
+    for target in (base / "proton-drive", Path(hass.config.path("proton_backup_bin")) / "proton-drive"):
+        try:
+            return await async_ensure_cli(session, hass, target)
+        except CliError as ex:
+            errors.append(f"{target}: {ex}")
+            _LOGGER.warning("proton-drive not usable at %s: %s", target, ex)
+    raise CliError("; ".join(errors)[:600])
+
+
 async def async_ensure_cli(session: aiohttp.ClientSession, hass: Any, target: Path) -> Path:
     """Return an executable CLI, downloading it once if needed.
 
@@ -63,11 +80,13 @@ async def async_ensure_cli(session: aiohttp.ClientSession, hass: Any, target: Pa
         return target
 
     url = _URL.format(version=CLI_VERSION, arch=arch_key())
-    _LOGGER.info("fetching proton-drive %s from %s", CLI_VERSION, url)
+    _LOGGER.info("fetching proton-drive %s from %s into %s", CLI_VERSION, url, target)
     async with session.get(url) as resp:
+        _LOGGER.info("download status %s, content-length %s", resp.status, resp.headers.get("content-length"))
         if resp.status != 200:
-            raise CliError(f"download failed: HTTP {resp.status}")
+            raise CliError(f"download failed: HTTP {resp.status} from {url}")
         payload = await resp.read()
+    _LOGGER.info("downloaded %s bytes", len(payload))
 
     if len(payload) < 1_000_000:
         raise CliError(f"download looks truncated: {len(payload)} bytes")
