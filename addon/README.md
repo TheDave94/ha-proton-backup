@@ -24,6 +24,14 @@ only).
 - Retention counts are separate for automatic and manual backups so a burst of manual copies cannot push
   out the scheduled ones.
 
+## Where the session lives
+
+`PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file` and `PROTON_DRIVE_CACHE_DIR=/data`, so the Proton session is
+`/data/auth-session.json` inside the app's own volume. The CLI's other stores are `keychain` (needs an OS
+keyring, which a container has not) and `pass` (needs a GPG key, which would have to be generated at first
+run). A plaintext session in a private volume is the honest trade for a container; the boundary is the
+volume, and it never leaves the box.
+
 ## Status
 
 0.1.0: sign-in, list, back up now, prune, per-file removal. Not yet: scheduling inside the app (Home

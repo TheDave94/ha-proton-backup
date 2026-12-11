@@ -146,6 +146,13 @@ def login_worker() -> None:
         if match and not seen_url:
             LOGIN.update({"url": match.group(0), "state": "awaiting-browser"})
             seen_url = True
+        # The CLI does not exit on success: it keeps event subscriptions running. Measured, not assumed -
+        # `auth login` printed its URL and stayed alive, so the worker has to end it once Proton says yes.
+        if "Authentication successful" in line:
+            LOGIN.update({"state": "done"})
+            time.sleep(2)
+            proc.terminate()
+            break
     code = proc.wait()
     LOGIN.update(
         {
