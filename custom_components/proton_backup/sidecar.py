@@ -72,25 +72,34 @@ class Sidecar:
             await self._check(resp, "list")
             return (await resp.json()).get("files", [])
 
-    async def upload(self, name: str, chunks: AsyncIterator[bytes], *, on_bytes: Any | None = None) -> int:
-        """Stream an archive up; return the byte count actually sent."""
-        total = 0
+    async def upload(
+        self, name: str, chunks: AsyncIterator[bytes], *, on_bytes: Any | None = None
+    ) -> int:
+        """Upload an archive, giving the server a length it can trust.
 
-        async def body() -> AsyncIterator[bytes]:
-            nonlocal total
+        Home Assistant hands the agent a stream. Sending that stream straight through made the app answer with
+        a truncated response ("Not enough data to satisfy content length header"), which is a framing problem
+        on a chunked body. Spooling to a temporary file first costs disk and removes the whole class: the PUT
+        then carries Content-Length, which both ends agree on.
+        """
+        import tempfile
+
+        total = 0
+        with tempfile.NamedTemporaryFile(prefix="proton-upload-", suffix=".tar") as spool:
             async for chunk in chunks:
+                spool.write(chunk)
                 total += len(chunk)
                 if on_bytes is not None:
                     on_bytes(total)
-                yield chunk
-
-        async with self._session.put(
-            f"{self._base}/v1/files/{quote(name)}",
-            headers=self._headers,
-            data=body(),
-            timeout=self._timeout,
-        ) as resp:
-            await self._check(resp, "upload")
+            spool.flush()
+            spool.seek(0)
+            async with self._session.put(
+                f"{self._base}/v1/files/{quote(name)}",
+                headers=self._headers,
+                data=spool,
+                timeout=self._timeout,
+            ) as resp:
+                await self._check(resp, "upload")
         return total
 
     async def download(self, name: str) -> AsyncIterator[bytes]:
