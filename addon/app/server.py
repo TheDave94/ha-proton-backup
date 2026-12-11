@@ -133,25 +133,49 @@ def signed_in() -> bool:
         return False
 
 
-def install_integration() -> str:
-    """Place the bundled integration into Home Assistant, if it is not there yet.
+def _version_of(folder: Path) -> tuple[int, ...] | None:
+    """The manifest version of an integration folder, or None if it cannot be read."""
+    try:
+        raw = json.loads((folder / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return None
+    parts = str(raw.get("version") or "").split(".")
+    try:
+        return tuple(int(p) for p in parts if p.isdigit()) or None
+    except ValueError:
+        return None
 
-    This is what makes the install one step: the app store cannot install an integration and HACS cannot install
-    an app, so the app carries the integration and copies it into /config on first start. An existing copy is
-    never overwritten — updates stay with whichever store installed it.
+
+def install_integration(
+    source: Path | None = None, target: Path | None = None
+) -> str:
+    """Place the bundled integration into Home Assistant, or bring an older copy up to it.
+
+    This is what makes the install one step: the app store cannot install an integration and HACS cannot
+    install an app, so the app carries the integration and writes it into /config on start. It never
+    downgrades a copy that is newer than its own bundle, because that copy came from somewhere the user
+    chose; an older one is replaced, with the previous folder kept beside it.
     """
-    source = Path("/app/integration/proton_backup")
-    target = Path("/config/custom_components/proton_backup")
+    source = source or Path("/app/integration/proton_backup")
+    target = target or Path("/config/custom_components/proton_backup")
     if not source.exists():
         return "integration bundle missing from the image"
-    if target.exists():
-        return f"integration already present at {target}"
+    bundled = _version_of(source)
+    installed = _version_of(target) if target.exists() else None
+    if installed is not None and bundled is not None and installed >= bundled:
+        return f"integration already present at {target} ({'.'.join(map(str, installed))})"
     try:
+        if target.exists():
+            keep = target.with_name(f"{target.name}.bak-{'.'.join(map(str, installed or (0,)))}")
+            if keep.exists():
+                shutil.rmtree(keep)
+            shutil.move(str(target), str(keep))
         shutil.copytree(source, target)
     except OSError as ex:
         return f"could not place the integration: {ex}"
-    print(f"installed the integration into {target}; restart Home Assistant to load it", flush=True)
-    return f"integration installed into {target}"
+    action = "updated" if installed else "installed"
+    print(f"{action} the integration in {target}; restart Home Assistant to load it", flush=True)
+    return f"integration {action} into {target}"
 
 
 def ensure_folder() -> None:
