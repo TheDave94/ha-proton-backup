@@ -164,13 +164,6 @@ class ProtonBackupConfigFlow(ConfigFlow, domain=DOMAIN):
                         },
                     )
 
-        placeholders["app_status"] = (
-            "The Proton Drive Backup app is running beside Home Assistant, so only the code is needed."
-            if self._base
-            else "No Proton Drive Backup app answered. Install and start it in Settings \u2192 Apps, "
-            "then reopen this dialog."
-        )
-
         return self.async_show_form(
             step_id="user",
             data_schema=STEP_USER_SCHEMA,

@@ -1,5 +1,5 @@
 name: "Proton Drive Backup"
-version: "0.5.1"
+version: "0.5.2"
 slug: proton_drive_backup
 description: >-
   Offsite Home Assistant backups in Proton Drive, signed in through Proton's own browser flow.
