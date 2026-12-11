@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -42,6 +43,22 @@ CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 
 LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": []}
+
+
+def api_token() -> str:
+    """A token this app generates once and keeps in /data.
+
+    The integration is bound to the app with it. It is not a Proton credential - Proton's session never
+    leaves this container - it only stops any other container on the hassio network from reading or
+    deleting backup copies through this API.
+    """
+    path = DATA / "api_token"
+    if path.exists():
+        return path.read_text().strip()
+    token = secrets.token_urlsafe(18)
+    path.write_text(token)
+    path.chmod(0o600)
+    return token
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -220,6 +237,13 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
  through their own CLI and a browser. Your password never reaches Home Assistant or this page.</p>
 </div>
 <div class=card>
+ <p>Pairing code for the Home Assistant integration</p>
+ <p><code>{pairing}</code></p>
+ <p class=muted>Add the <i>Proton Drive Backup</i> integration in Home Assistant and paste this code. It
+ binds Home Assistant to this app so Proton can appear as a backup location, while this app keeps the Proton
+ session. It is not your Proton password and can be replaced by deleting <code>/data/api_token</code>.</p>
+</div>
+<div class=card>
  <p>Backups in Proton: <b>{count}</b></p>
  {file_list}
  <form method=post action="backup"><button>Back up now</button></form>
@@ -264,6 +288,7 @@ def render(message: str = "", base: str = "") -> bytes:
         state="signed in" if authed else LOGIN["state"],
         state_class="ok" if authed else "bad",
         login_block="" if authed else login_block,
+        pairing=api_token(),
         count=len(files),
         file_list=f"<ul>{listing}</ul>" if listing else "<p class=muted>nothing yet</p>",
         ha_count=len(ha_backups()),
@@ -272,6 +297,10 @@ def render(message: str = "", base: str = "") -> bytes:
 
 
 # ----------------------------------------------------------------------------- http
+
+
+def _authorised(header: str | None) -> bool:
+    return bool(header) and header == f"Bearer {api_token()}"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -298,6 +327,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         base, rel = self._route()
+        # --- contract used by the Home Assistant integration (it is the backup location; this app only
+        # --- holds the session and moves the bytes)
+        if rel == "/v1/health":
+            body = json.dumps({"ok": True, "name": "proton_drive_backup", "api": 1, "folder": FOLDER}).encode()
+            return self._send(200, body, "application/json")
+        if rel.startswith("/v1/"):
+            if not _authorised(self.headers.get("Authorization")):
+                return self._send(401, b'{"error":"unauthorised"}', "application/json")
+            if rel == "/v1/list":
+                body = json.dumps({"files": proton_files()}).encode()
+                return self._send(200, body, "application/json")
+            if rel.startswith("/v1/files/"):
+                name = rel.split("/v1/files/", 1)[1]
+                if "/" in name or name.startswith("."):
+                    return self._send(400, b'{"error":"bad name"}', "application/json")
+                target = DATA / "download" / name
+                if target.exists():
+                    size = target.stat().st_size
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    with open(target, "rb") as fh:
+                        shutil.copyfileobj(fh, self.wfile)
+                    return
+                res = cli(["filesystem", "download", f"/my-files/{FOLDER}/{name}", str(target)], timeout=7200)
+                if res.returncode != 0 or not target.exists():
+                    return self._send(404, b'{"error":"not found"}', "application/json")
+                size = target.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                with open(target, "rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile)
+                return
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
         if rel == "/status":
@@ -316,6 +381,47 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         return self._send(404, b"not found")
+
+    def do_PUT(self) -> None:
+        """Upload one archive into Proton, through the CLI, overwriting any copy of the same name."""
+        _, rel = self._route()
+        if not rel.startswith("/v1/files/"):
+            return self._send(404, b'{"error":"not found"}', "application/json")
+        if not _authorised(self.headers.get("Authorization")):
+            return self._send(401, b'{"error":"unauthorised"}', "application/json")
+        name = rel.split("/v1/files/", 1)[1]
+        if "/" in name or name.startswith("."):
+            return self._send(400, b'{"error":"bad name"}', "application/json")
+
+        spool = DATA / "upload" / name
+        spool.parent.mkdir(parents=True, exist_ok=True)
+        remaining = int(self.headers.get("Content-Length") or 0)
+        with open(spool, "wb") as fh:
+            while remaining > 0:
+                chunk = self.rfile.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                remaining -= len(chunk)
+
+        if any(f["name"] == name for f in proton_files()):
+            cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
+        res = cli(["filesystem", "upload", "--skip-thumbnails", str(spool), f"/my-files/{FOLDER}"], timeout=7200)
+        size = spool.stat().st_size if spool.exists() else 0
+        spool.unlink(missing_ok=True)
+        if res.returncode != 0:
+            return self._send(502, json.dumps({"error": res.stderr[:300]}).encode(), "application/json")
+        return self._send(201, json.dumps({"name": name, "size": size}).encode(), "application/json")
+
+    def do_DELETE(self) -> None:
+        _, rel = self._route()
+        if not rel.startswith("/v1/files/"):
+            return self._send(404, b'{"error":"not found"}', "application/json")
+        if not _authorised(self.headers.get("Authorization")):
+            return self._send(401, b'{"error":"unauthorised"}', "application/json")
+        name = rel.split("/v1/files/", 1)[1]
+        cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
+        return self._send(200, b'{"ok":true}', "application/json")
 
     def do_POST(self) -> None:
         base, rel = self._route()
@@ -360,5 +466,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    DATA.mkdir(parents=True, exist_ok=True)
+    api_token()  # created once, kept in /data, shown on the panel for pairing
     print(f"proton-backup app listening on :{PORT}, folder /my-files/{FOLDER}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

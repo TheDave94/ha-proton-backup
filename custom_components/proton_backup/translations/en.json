@@ -3,24 +3,20 @@
     "step": {
       "user": {
         "title": "Proton Drive backup location",
-        "description": "Sign in to your Proton account. Home Assistant fetches a verified rclone binary itself, keeps your password obscured, and stores the resulting session - there is nothing else to install or paste.",
+        "description": "Open the Proton Drive Backup app, copy the pairing code from its panel and paste it here. The app holds your Proton session - Home Assistant stores only this code, never your Proton password.",
         "data": {
-          "username": "Proton address",
-          "password": "Password"
+          "sidecar_token": "Pairing code"
         },
         "data_description": {
-          "username": "The Proton account that owns the Drive folder, for example you@proton.me.",
-          "password": "Used once to create the session. Stored obscured, never in clear."
+          "sidecar_token": "Shown on the app's panel. Delete the app's /data/api_token to replace it."
         }
       }
     },
     "error": {
-      "auth": "Proton rejected the sign-in: {detail}",
-      "captcha": "Proton answered with its abuse check, so a browser sign-in is required once: {detail}",
-      "binary": "Could not prepare rclone: {detail}"
+      "pairing": "Could not pair with the app: {detail}"
     },
     "abort": {
-      "already_configured": "This Proton account is already a backup location."
+      "already_configured": "This app is already a backup location."
     }
   }
 }

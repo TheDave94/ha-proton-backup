@@ -12,9 +12,9 @@ Contract (the sidecar implements it; see ``sidecar/README.md`` in this repositor
 
     GET    /health                 -> {"ok": true, "folder": "/HomeAssistant"}
     GET    /list                   -> {"files": [{"name": "x.tar", "size": 123, "uid": "..."}]}
-    PUT    /files/{name}           body = archive bytes  -> {"name": ..., "size": ...}
-    GET    /files/{name}           -> archive bytes
-    DELETE /files/{name}           -> {"ok": true}
+    PUT    /v1/files/{name}           body = archive bytes  -> {"name": ..., "size": ...}
+    GET    /v1/files/{name}           -> archive bytes
+    DELETE /v1/files/{name}           -> {"ok": true}
 
 Auth is one bearer token, shared between Home Assistant and the sidecar. The Proton session itself
 lives only in the sidecar, so a Home Assistant backup never has to hold a Proton credential.
@@ -60,14 +60,14 @@ class Sidecar:
 
     async def health(self) -> dict[str, Any]:
         async with self._session.get(
-            f"{self._base}/health", headers=self._headers, timeout=self._timeout
+            f"{self._base}/v1/health", headers=self._headers, timeout=self._timeout
         ) as resp:
             await self._check(resp, "health")
             return await resp.json()
 
     async def list_files(self) -> list[dict[str, Any]]:
         async with self._session.get(
-            f"{self._base}/list", headers=self._headers, timeout=self._timeout
+            f"{self._base}/v1/list", headers=self._headers, timeout=self._timeout
         ) as resp:
             await self._check(resp, "list")
             return (await resp.json()).get("files", [])
@@ -85,7 +85,7 @@ class Sidecar:
                 yield chunk
 
         async with self._session.put(
-            f"{self._base}/files/{quote(name)}",
+            f"{self._base}/v1/files/{quote(name)}",
             headers=self._headers,
             data=body(),
             timeout=self._timeout,
@@ -95,7 +95,7 @@ class Sidecar:
 
     async def download(self, name: str) -> AsyncIterator[bytes]:
         async with self._session.get(
-            f"{self._base}/files/{quote(name)}", headers=self._headers, timeout=self._timeout
+            f"{self._base}/v1/files/{quote(name)}", headers=self._headers, timeout=self._timeout
         ) as resp:
             await self._check(resp, "download")
             async for chunk in resp.content.iter_chunked(256 * 1024):
@@ -103,7 +103,7 @@ class Sidecar:
 
     async def delete(self, name: str) -> None:
         async with self._session.delete(
-            f"{self._base}/files/{quote(name)}", headers=self._headers, timeout=self._timeout
+            f"{self._base}/v1/files/{quote(name)}", headers=self._headers, timeout=self._timeout
         ) as resp:
             if resp.status == 404:
                 return
