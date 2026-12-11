@@ -647,19 +647,26 @@ class Handler(BaseHTTPRequestHandler):
                 with open(payload, "rb") as fh:
                     for block in iter(lambda: fh.read(1024 * 1024), b""):
                         digest.update(block)
+                # Home Assistant writes a plain .tar, not a .tar.gz — trying only gzip made a perfectly
+                # valid archive report as unreadable.
                 members = 0
-                ok = True
-                try:
-                    with tarfile.open(payload, "r:gz") as tar:
-                        for _ in tar:
-                            members += 1
-                except Exception:
-                    ok = False
+                kind = "unreadable"
+                for mode, label in (("r:", "tar"), ("r:gz", "tar.gz")):
+                    try:
+                        with tarfile.open(payload, mode) as tar:
+                            for _ in tar:
+                                members += 1
+                        kind = label
+                        break
+                    except Exception:
+                        members = 0
+                        continue
                 body = json.dumps({
                     "name": name,
                     "size": payload.stat().st_size,
                     "sha256": digest.hexdigest(),
-                    "gzip_tar": ok,
+                    "format": kind,
+                    "readable": members > 0,
                     "members": members,
                 }).encode()
                 return self._send(200, body, "application/json")
