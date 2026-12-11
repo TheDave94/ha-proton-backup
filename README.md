@@ -10,6 +10,27 @@ Own implementation. Not a fork of `LouisBrunner/ha-proton-drive` or of any add-o
 Requires **Home Assistant 2026.4 or newer** (the release that let integrations register as backup
 agents). Tested against the backup agent contract as it exists in core **2026.12.1**.
 
+## Two ways to run this — the app is the recommended one
+
+| | **Home Assistant app** (recommended) | HACS integration |
+|---|---|---|
+| Who it is for | Home Assistant OS / Supervised | Home Assistant Container / Core, where apps do not exist |
+| Sign-in | Proton's own browser flow via their CLI — password never leaves Proton | Proton address + password, through rclone's login |
+| What HA holds | nothing Proton-related; the session stays in the app's data volume | the account address and an obscured password |
+| Where you see it | the app's own panel, plus Home Assistant's backup screen | Settings → System → Backups as a location |
+| Install | add the repository below in **Settings → Apps → App Store → ⋮ → Repositories** | HACS custom repository |
+
+The app is first because Proton publishes no Drive API and no app passwords: their own CLI browser sign-in
+is the only login that does not replay a password into their abuse check. The integration exists for
+installs that cannot run apps, and it says plainly what it stores.
+
+## Install the app (recommended)
+
+1. Settings → Apps → App Store → ⋮ → **Repositories** → add `https://github.com/TheDave94/ha-proton-backup`
+2. Install **Proton Drive Backup**, start it, open it
+3. **Sign in to Proton** → approve in Proton's own page (2FA included)
+4. **Back up now** once, to create and upload the first copy
+
 ## Why a token instead of a password
 
 Proton Drive is end-to-end encrypted and has no public API, so every integration talks to it through
