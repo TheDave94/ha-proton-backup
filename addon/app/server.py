@@ -323,6 +323,27 @@ def integration_loaded() -> bool:
     return "proton_backup" in ha_components()
 
 
+def integration_sync() -> str:
+    """Whether the integration already on disk is the one this image ships.
+
+    A fresh install copies the bundle; an install that came from HACS keeps its own copy. Comparing the two
+    is how the app can say which case it is in, instead of guessing from a directory's existence.
+    """
+    source = Path("/app/integration/proton_backup")
+    target = Path("/config/custom_components/proton_backup")
+    if not target.exists():
+        return "absent"
+    if not source.exists():
+        return "bundle missing"
+    differing = 0
+    for path in source.rglob("*"):
+        if path.is_file() and "__pycache__" not in path.parts:
+            mirror = target / path.relative_to(source)
+            if not mirror.exists() or mirror.read_bytes() != path.read_bytes():
+                differing += 1
+    return "identical" if differing == 0 else f"differs in {differing} file(s)"
+
+
 def restart_core() -> tuple[bool, str]:
     """Restart Home Assistant, because no integration exists in the UI until Core has reloaded."""
     status, payload = supervisor("/core/api/services/homeassistant/restart", "POST", {})
@@ -901,6 +922,7 @@ class Handler(BaseHTTPRequestHandler):
                     "url": LOGIN["url"],
                     "integration": INTEGRATION_STATUS,
                     "integration_loaded": integration_loaded(),
+                    "integration_copy": integration_sync(),
                 }
             ).encode()
             return self._send(200, body, "application/json")
