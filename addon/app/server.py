@@ -58,6 +58,10 @@ KEEP_OTHER = int(_OPTIONS.get("keep_other") or os.environ.get("KEEP_OTHER", "3")
 INTEGRATION_STATUS = "integration not checked yet"
 CLI = os.environ.get("PROTON_DRIVE_BIN", "proton-drive")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
+# Home Assistant's config directory as seen from inside this container. The `homeassistant_config` map
+# mounts it at /homeassistant; /config exists too, but it is this container's own filesystem - a copy
+# written there reads back fine from here and never reaches Home Assistant.
+CONFIG_ROOT = Path("/homeassistant") if Path("/homeassistant").is_dir() else Path("/config")
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN: dict[str, object] = {"url": None, "state": "idle", "error": None, "log": [], "at": 0.0}
@@ -157,7 +161,7 @@ def install_integration(
     chose; an older one is replaced, with the previous folder kept beside it.
     """
     source = source or Path("/app/integration/proton_backup")
-    target = target or Path("/config/custom_components/proton_backup")
+    target = target or CONFIG_ROOT / "custom_components" / "proton_backup"
     if not source.exists():
         return "integration bundle missing from the image"
     bundled = _version_of(source)
@@ -354,7 +358,7 @@ def integration_sync() -> str:
     is how the app can say which case it is in, instead of guessing from a directory's existence.
     """
     source = Path("/app/integration/proton_backup")
-    target = Path("/config/custom_components/proton_backup")
+    target = CONFIG_ROOT / "custom_components" / "proton_backup"
     if not target.exists():
         return "absent"
     if not source.exists():
@@ -947,6 +951,7 @@ class Handler(BaseHTTPRequestHandler):
                     "integration": INTEGRATION_STATUS,
                     "integration_loaded": integration_loaded(),
                     "integration_copy": integration_sync(),
+                    "config_root": str(CONFIG_ROOT),
                 }
             ).encode()
             return self._send(200, body, "application/json")
