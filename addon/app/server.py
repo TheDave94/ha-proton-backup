@@ -27,6 +27,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -576,27 +577,26 @@ class Handler(BaseHTTPRequestHandler):
                 name = rel.split("/v1/files/", 1)[1]
                 if "/" in name or name.startswith("."):
                     return self._send(400, b'{"error":"bad name"}', "application/json")
-                target = DATA / "download" / name
-                if target.exists():
-                    size = target.stat().st_size
+                # Download into a fresh directory and stream whatever lands there. Downloading straight to a
+                # path that could already exist produced "IsADirectoryError: Is a directory: …metadata.json",
+                # which truncated the response and aborted Home Assistant's backup with a ContentLengthError.
+                staging = Path(tempfile.mkdtemp(dir=DATA))
+                try:
+                    res = cli(["filesystem", "download", f"/my-files/{FOLDER}/{name}", str(staging)], timeout=7200)
+                    files = [f for f in staging.rglob("*") if f.is_file()]
+                    if res.returncode != 0 or not files:
+                        return self._send(404, b'{"error":"not found"}', "application/json")
+                    payload = files[0]
+                    size = payload.stat().st_size
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Content-Length", str(size))
                     self.end_headers()
-                    with open(target, "rb") as fh:
+                    with open(payload, "rb") as fh:
                         shutil.copyfileobj(fh, self.wfile)
                     return
-                res = cli(["filesystem", "download", f"/my-files/{FOLDER}/{name}", str(target)], timeout=7200)
-                if res.returncode != 0 or not target.exists():
-                    return self._send(404, b'{"error":"not found"}', "application/json")
-                size = target.stat().st_size
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
-                with open(target, "rb") as fh:
-                    shutil.copyfileobj(fh, self.wfile)
-                return
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
         if rel == "/status":
