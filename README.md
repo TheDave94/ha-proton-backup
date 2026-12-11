@@ -2,6 +2,9 @@
 
 Offsite copies of your Home Assistant backups, in Proton Drive.
 
+[![Open your Home Assistant instance and add this repository.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg?url=https%3A%2F%2Fgithub.com%2FTheDave94%2Fha-proton-backup)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?url=https%3A%2F%2Fgithub.com%2FTheDave94%2Fha-proton-backup)
+[![Open your Home Assistant instance and start setting up this integration.](https://my.home-assistant.io/badges/config_flow_start.svg?domain=proton_backup)](https://my.home-assistant.io/redirect/config_flow_start/?domain=proton_backup)
+
 Home Assistant already makes, encrypts and schedules its own backups. This project gives it one more
 place to put them: a Proton Drive folder, listed in **Settings → System → Backups** next to your local
 location, written on the schedule you already have, and restored from Home Assistant's own restore
@@ -66,8 +69,9 @@ directly, so losing or corrupting the local copy cannot take the offsite copy wi
 
 ## Install
 
-1. **Add this repository** to the app store: **Settings → Apps → App Store → ⋮ → Repositories** →
-   paste `https://github.com/TheDave94/ha-proton-backup` → **Add**.
+1. **Add this repository** — press the badge above, or **Settings → Apps → App Store → ⋮ →
+   Repositories** and paste `https://github.com/TheDave94/ha-proton-backup`. The badge opens your own
+   instance and asks for one confirmation, so there is nothing to type.
 2. **Install the app** and sign in: **Settings → Apps → App Store → Proton Drive Backup → Install**,
    start it, open it, press **Sign in to Proton**, approve on the page Proton opens. The panel says
    **Connected** when the folder listing works, which is the only proof of a usable session.
