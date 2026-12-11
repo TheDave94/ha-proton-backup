@@ -92,14 +92,16 @@ class Sidecar:
                 if on_bytes is not None:
                     on_bytes(total)
             spool.flush()
-            spool.seek(0)
-            async with self._session.put(
-                f"{self._base}/v1/files/{quote(name)}",
-                headers=self._headers,
-                data=spool,
-                timeout=self._timeout,
-            ) as resp:
-                await self._check(resp, "upload")
+            # aiohttp accepts io.IOBase, not the wrapper around it: passing the NamedTemporaryFile itself
+            # raised "Only io.IOBase, multidict and (name, file) pairs are allowed" and aborted the upload.
+            with open(spool.name, "rb") as handle:
+                async with self._session.put(
+                    f"{self._base}/v1/files/{quote(name)}",
+                    headers=self._headers,
+                    data=handle,
+                    timeout=self._timeout,
+                ) as resp:
+                    await self._check(resp, "upload")
         return total
 
     async def download(self, name: str) -> AsyncIterator[bytes]:
