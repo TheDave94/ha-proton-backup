@@ -137,6 +137,57 @@ def signed_in() -> bool:
         return False
 
 
+CONFIG_FILES = (
+    "configuration.yaml",
+    "automations.yaml",
+    "scripts.yaml",
+    "scenes.yaml",
+    "customize.yaml",
+    "secrets.yaml",
+)
+
+
+def config_manifest() -> dict:
+    """Hashes of the files the repository mirrors, so a copy can be checked without moving it.
+
+    The repo's rule is byte-identity pinned by FNV-1a on both sides. Publishing the hash is enough to
+    prove that: a reader compares 8 hex characters, and only a mismatch needs the file itself. secrets.yaml
+    is reported by size and hash only - never its text - because its content is the one thing that must
+    not leave the box.
+    """
+    entries = {}
+    for name in CONFIG_FILES:
+        path = CONFIG_ROOT / name
+        if not path.is_file():
+            entries[name] = None
+            continue
+        raw = path.read_bytes()
+        if name == "secrets.yaml":
+            # Size only. A hash of a file whose values are the point would let anyone holding it test
+            # guesses offline, which is worse than the information it adds.
+            entries[name] = {"bytes": len(raw)}
+            continue
+        entries[name] = {
+            "bytes": len(raw),
+            "fnv1a": f"{_fnv1a(raw):08x}",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    trees = {}
+    for folder in ("custom_components", "esphome", "blueprints"):
+        root = CONFIG_ROOT / folder
+        trees[folder] = (
+            sum(1 for p in root.rglob("*") if p.is_file()) if root.is_dir() else None
+        )
+    return {"root": str(CONFIG_ROOT), "files": entries, "trees": trees}
+
+
+def _fnv1a(raw: bytes) -> int:
+    digest = 0x811C9DC5
+    for byte in raw:
+        digest = ((digest ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return digest
+
+
 def _version_of(folder: Path) -> tuple[int, ...] | None:
     """The manifest version of an integration folder, or None if it cannot be read."""
     try:
@@ -943,6 +994,10 @@ class Handler(BaseHTTPRequestHandler):
                     shutil.rmtree(staging, ignore_errors=True)
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
+        if rel == "/config-manifest":
+            # Bearer-authenticated like every other route: this states the shape of the config, not its
+            # contents, and it is how the repository proves a copy is current without moving 40 KB around.
+            return self._send(200, json.dumps(config_manifest()).encode(), "application/json")
         if rel == "/status":
             body = json.dumps(
                 {
