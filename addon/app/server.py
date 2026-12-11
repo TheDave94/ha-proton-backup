@@ -178,6 +178,29 @@ def prune() -> list[str]:
 
 # ----------------------------------------------------------------------------- page
 
+SCRIPT = """<script>
+// The panel is an iframe inside Home Assistant, so a plain link navigates the iframe and Proton's own page
+// refuses to render there. Open a real tab on the click (a user gesture, so popup blockers allow it) and
+// steer that tab to Proton's URL as soon as the app has it; if the tab was blocked, fall back to the link.
+(function () {
+  var form = document.getElementById('loginform');
+  if (!form) { return; }
+  form.addEventListener('submit', function () {
+    var tab = window.open('', '_blank');
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries += 1;
+      if (tries > 80) { clearInterval(timer); return; }
+      fetch('status', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (s) {
+        if (!s.url) { return; }
+        clearInterval(timer);
+        if (tab && !tab.closed) { tab.location.href = s.url; } else { window.location.reload(); }
+      }).catch(function () {});
+    }, 1500);
+  });
+})();
+</script>"""
+
 PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
 <style>
  body{{font:16px system-ui;margin:0;background:#111;color:#eee}}
@@ -223,12 +246,12 @@ def render(message: str = "", base: str = "") -> bytes:
         f"<a href=\"delete/{name_for(f)}\" onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
         for f in files
     )
-    login_block = (
-        '<form method="post" action="login"><button>Sign in to Proton</button></form>'
-    )
+    login_block = '<form method="post" action="login" id="loginform"><button>Sign in to Proton</button></form>' + SCRIPT
     if LOGIN["state"] == "awaiting-browser" and LOGIN["url"]:
         login_block = (
-            f"<p>Open this address and approve the sign-in:</p><p><a href=\"{LOGIN['url']}\">{LOGIN['url']}</a></p>"
+            "<p>Proton&rsquo;s sign-in page:</p>"
+            f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
+            f"{LOGIN['url']}</a></p>"
         )
     elif LOGIN["state"] in {"starting", "awaiting-browser"}:
         tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
@@ -277,6 +300,9 @@ class Handler(BaseHTTPRequestHandler):
         base, rel = self._route()
         if rel in {"/", "/index.html"}:
             return self._send(200, render(base=base))
+        if rel == "/status":
+            body = json.dumps({"state": LOGIN["state"], "url": LOGIN["url"]}).encode()
+            return self._send(200, body, "application/json")
         if rel == "/health":
             return self._send(200, b'{"ok":true}', "application/json")
         if rel.startswith("/delete/"):
