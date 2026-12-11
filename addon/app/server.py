@@ -305,9 +305,12 @@ def prune() -> list[str]:
     removed = []
     print(f"prune: seen={len(files)} keep_auto={KEEP_AUTOMATIC} keep_other={KEEP_OTHER} doomed={len(doomed)}", flush=True)
     for item in doomed:
-        res = cli(["filesystem", "delete", f"/my-files/{FOLDER}/{item['name']}"], timeout=300)
+        res = cli(["filesystem", "trash", f"/my-files/{FOLDER}/{item['name']}"], timeout=300)
         if res.returncode == 0:
             removed.append(item["name"])
+        else:
+            # Never swallow this: a prune that silently does nothing is how a folder fills up unnoticed.
+            print(f"prune: failed to trash {item['name']}: {res.stderr.strip()[:160]}", flush=True)
     return removed
 
 
@@ -644,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
             if "/" in name or name.startswith("."):
                 return self._send(400, b"bad name")
             # Deleting a copy in Proton only. A Home Assistant backup is never touched from here.
-            cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
+            cli(["filesystem", "trash", f"/my-files/{FOLDER}/{name}"], timeout=300)
             self.send_response(303)
             self.send_header("Location", "./")
             self.end_headers()
@@ -668,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
             _stream_body(self, fh)
 
         if any(f["name"] == name for f in proton_files()):
-            cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
+            cli(["filesystem", "trash", f"/my-files/{FOLDER}/{name}"], timeout=300)
         res = cli(["filesystem", "upload", "--skip-thumbnails", str(spool), f"/my-files/{FOLDER}"], timeout=7200)
         size = spool.stat().st_size if spool.exists() else 0
         spool.unlink(missing_ok=True)
@@ -683,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
         if not _authorised(self.headers.get("Authorization")):
             return self._send(401, b'{"error":"unauthorised"}', "application/json")
         name = rel.split("/v1/files/", 1)[1]
-        cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
+        cli(["filesystem", "trash", f"/my-files/{FOLDER}/{name}"], timeout=300)
         return self._send(200, b'{"ok":true}', "application/json")
 
     def do_POST(self) -> None:
