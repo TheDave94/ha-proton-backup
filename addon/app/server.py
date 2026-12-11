@@ -327,7 +327,15 @@ class Handler(BaseHTTPRequestHandler):
         if rel == "/backup":
             status, payload = supervisor("/backups", method="POST", body={"name": "Proton offsite"})
             if status not in {200, 201}:
-                return self._send(200, render(f"Home Assistant refused the backup: {payload[:300]!r}", base=base))
+                detail = payload.decode("utf-8", "replace")[:300] if isinstance(payload, bytes) else str(payload)
+                if status == 0:
+                    detail = "Supervisor is not reachable from this app (no API access or not running under Supervisor)."
+                elif status == 403:
+                    detail = (
+                        "Supervisor refused with 403 Forbidden. The app's hassio_role must be at least "
+                        "'backup' for the /backups API; update the app to 0.1.5 or later. Sup"
+                    )
+                return self._send(200, render(f"Home Assistant refused the backup: {detail}", base=base))
             slug = ""
             try:
                 slug = json.loads(payload)["data"]["slug"]

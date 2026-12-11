@@ -1,5 +1,5 @@
 name: "Proton Drive Backup"
-version: "0.1.4"
+version: "0.1.5"
 slug: proton_drive_backup
 description: >-
   Offsite Home Assistant backups in Proton Drive, signed in through Proton's own browser flow.
@@ -17,6 +17,7 @@ panel_icon: mdi:shield-lock
 panel_title: Proton Drive Backup
 homeassistant_api: true
 hassio_api: true
+hassio_role: backup
 map:
   - type: backup
     read_only: false
