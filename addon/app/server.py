@@ -100,6 +100,42 @@ def ensure_folder() -> None:
     cli(["filesystem", "create-folder", "/my-files", FOLDER], timeout=120)
 
 
+def _stream_body(handler, fh) -> int:
+    """Copy a PUT body to a file as it arrives, chunked or not, without holding it in memory."""
+    written = 0
+    if (handler.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+        while True:
+            line = handler.rfile.readline().strip()
+            if not line:
+                break
+            try:
+                size = int(line.split(b";")[0], 16)
+            except ValueError:
+                break
+            if size == 0:
+                handler.rfile.readline()
+                break
+            remaining = size
+            while remaining > 0:
+                chunk = handler.rfile.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                written += len(chunk)
+                remaining -= len(chunk)
+            handler.rfile.readline()
+        return written
+    remaining = int(handler.headers.get("Content-Length") or 0)
+    while remaining > 0:
+        chunk = handler.rfile.read(min(1024 * 256, remaining))
+        if not chunk:
+            break
+        fh.write(chunk)
+        written += len(chunk)
+        remaining -= len(chunk)
+    return written
+
+
 def _read_body(handler) -> bytes:
     """Read a PUT body whether or not it announces a length.
 
@@ -593,9 +629,8 @@ class Handler(BaseHTTPRequestHandler):
 
         spool = DATA / "upload" / name
         spool.parent.mkdir(parents=True, exist_ok=True)
-        body = _read_body(self)
         with open(spool, "wb") as fh:
-            fh.write(body)
+            _stream_body(self, fh)
 
         if any(f["name"] == name for f in proton_files()):
             cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
