@@ -16,4 +16,6 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Stated rather than left to a future default: the agent tests are plain coroutines with no fixtures.
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
