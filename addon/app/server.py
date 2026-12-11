@@ -103,6 +103,10 @@ def supervisor(path: str, method: str = "GET", body: dict | None = None) -> tupl
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         return err.code, err.read()
+    except urllib.error.URLError:
+        # No Supervisor (a development run, or the API is refused): report empty rather than crash the
+        # page. The status line then says what is wrong instead of the app dying under a proxy.
+        return 0, b""
 
 
 def ha_backups() -> list[dict]:
@@ -182,7 +186,7 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
 <div class=card>
  <p>Backups in Proton: <b>{count}</b></p>
  {file_list}
- <form method=post action=/backup><button>Back up now</button></form>
+ <form method=post action="{base}/backup"><button>Back up now</button></form>
  <p class=muted>Home Assistant keeps its own schedule; this button is for the first copy and for proof.</p>
 </div>
 <div class=card>
@@ -193,15 +197,17 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
 </main>"""
 
 
-def render(message: str = "") -> bytes:
+def render(message: str = "", base: str = "") -> bytes:
     authed = signed_in()
     files = proton_files() if authed else []
     listing = "".join(
         f"<li><code>{f['name']}</code> <span class=muted>{f['size']} B {f['modified']}</span> "
-        f"<a href=/delete/{f['name']} onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
+        f"<a href=\"{base}/delete/{f['name']}\" onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
         for f in files
     )
-    login_block = "<form method=post action=/login><button>Sign in to Proton</button></form>"
+    login_block = (
+        f"<form method=post action=\"{base}/login\"><button>Sign in to Proton</button></form>"
+    )
     if LOGIN["state"] == "awaiting-browser" and LOGIN["url"]:
         login_block = (
             f"<p>Open this address and approve the sign-in:</p><p><a href=\"{LOGIN['url']}\">{LOGIN['url']}</a></p>"
@@ -209,6 +215,7 @@ def render(message: str = "") -> bytes:
     elif LOGIN["state"] in {"starting", "awaiting-browser"}:
         login_block = "<p class=muted>waiting for Proton&rsquo;s sign-in page&hellip;</p>"
     return PAGE.format(
+        base=base,
         state="signed in" if authed else LOGIN["state"],
         state_class="ok" if authed else "bad",
         login_block="" if authed else login_block,
@@ -225,6 +232,18 @@ def render(message: str = "") -> bytes:
 class Handler(BaseHTTPRequestHandler):
     server_version = "proton-backup/0.1"
 
+    def _route(self) -> tuple[str, str]:
+        """Split Home Assistant's ingress prefix off the path.
+
+        Under ingress a request arrives as /api/hassio_ingress/<token>/<thing>, so a handler that compares
+        against "/login" never matches and a link written as "/login" leaves the app entirely - which is
+        exactly the 404 the first version produced. The prefix is returned so links can carry it back.
+        """
+        raw = self.path
+        match = re.match(r"^(/api/hassio_ingress/[^/]+)", raw)
+        base = match.group(1) if match else ""
+        return base, (raw[len(base):] or "/")
+
     def _send(self, status: int, body: bytes, ctype: str = "text/html; charset=utf-8") -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
@@ -233,52 +252,54 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path in {"/", "/index.html"}:
-            return self._send(200, render())
-        if self.path == "/health":
+        base, rel = self._route()
+        if rel in {"/", "/index.html"}:
+            return self._send(200, render(base=base))
+        if rel == "/health":
             return self._send(200, b'{"ok":true}', "application/json")
-        if self.path.startswith("/delete/"):
-            name = self.path.split("/delete/", 1)[1]
+        if rel.startswith("/delete/"):
+            name = rel.split("/delete/", 1)[1]
             if "/" in name or name.startswith("."):
                 return self._send(400, b"bad name")
             # Deleting a copy in Proton only. A Home Assistant backup is never touched from here.
             cli(["filesystem", "delete", f"/my-files/{FOLDER}/{name}"], timeout=300)
             self.send_response(303)
-            self.send_header("Location", "/")
+            self.send_header("Location", f"{base}/" if base else "/")
             self.end_headers()
             return
         return self._send(404, b"not found")
 
     def do_POST(self) -> None:
-        if self.path == "/login":
+        base, rel = self._route()
+        if rel == "/login":
             if LOGIN["state"] not in {"starting", "awaiting-browser"}:
                 threading.Thread(target=login_worker, daemon=True).start()
                 time.sleep(1.0)
-            return self._send(200, render())
-        if self.path == "/backup":
+            return self._send(200, render(base=base))
+        if rel == "/backup":
             status, payload = supervisor("/backups", method="POST", body={"name": "Proton offsite"})
             if status not in {200, 201}:
-                return self._send(200, render(f"Home Assistant refused the backup: {payload[:300]!r}"))
+                return self._send(200, render(f"Home Assistant refused the backup: {payload[:300]!r}", base=base))
             slug = ""
             try:
                 slug = json.loads(payload)["data"]["slug"]
             except (json.JSONDecodeError, KeyError):
                 pass
             if not slug:
-                return self._send(200, render("backup started but no slug came back"))
+                return self._send(200, render("backup started but no slug came back", base=base))
             archive = DATA / "download" / f"{slug}.tar"
             archive.parent.mkdir(parents=True, exist_ok=True)
             code, blob = supervisor(f"/backups/{slug}/download")
             if code != 200:
-                return self._send(200, render(f"download failed: HTTP {code}"))
+                return self._send(200, render(f"download failed: HTTP {code}", base=base))
             archive.write_bytes(blob)
             up = cli(["filesystem", "upload", "--skip-thumbnails", str(archive), f"/my-files/{FOLDER}"], timeout=7200)
             shutil.rmtree(archive.parent, ignore_errors=True)
             if up.returncode != 0:
-                return self._send(200, render(f"upload to Proton failed: {up.stderr[:300]}"))
+                return self._send(200, render(f"upload to Proton failed: {up.stderr[:300]}", base=base))
             removed = prune()
             note = f"uploaded {slug}." + (f" pruned: {', '.join(removed)}" if removed else "")
-            return self._send(200, render(note))
+            return self._send(200, render(note, base=base))
         return self._send(404, b"not found")
 
 
