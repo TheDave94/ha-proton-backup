@@ -132,7 +132,12 @@ class ProtonBackupAgent(BackupAgent):
             raise BackupAgentError(
                 f"Proton Drive listing failed: {ex}"
             ) from ex
-        names = {f["Name"] for f in files}
+        _LOGGER.debug("listing from %s: %r", type(self._transport).__name__, files[:3])
+        names = {
+            (f.get("Name") if isinstance(f, dict) else f)
+            for f in files
+        }
+        names = {n for n in names if isinstance(n, str)}
         backups: dict[str, AgentBackup] = {}
         for name in sorted(names):
             if not name.endswith(METADATA_SUFFIX):
@@ -350,7 +355,11 @@ class _SidecarTransport:
         self._sidecar = sidecar
 
     async def list_files(self) -> list[dict[str, Any]]:
-        return [{"Name": f["name"]} for f in await self._sidecar.list_files()]
+        files = await self._sidecar.list_files()
+        return [
+            {"Name": f["name"]} if isinstance(f, dict) and "name" in f else {"Name": str(f)}
+            for f in files
+        ]
 
     async def read_text(self, filename: str) -> str:
         chunks = [chunk async for chunk in self._sidecar.download(filename)]
