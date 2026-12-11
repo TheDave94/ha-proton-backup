@@ -1,188 +1,102 @@
-"""Config flow: one click, then Proton's own sign-in page.
+"""Config flow: pair with the app, which is where the Proton session lives.
 
-There is nothing to paste and nothing to install besides this integration. The flow fetches Proton's CLI,
-starts `auth login`, and hands the operator Proton's real sign-in URL - the same browser flow the app used,
-because that is the only login Proton supports for Drive. No password is ever entered into Home Assistant,
-so there is nothing to replay and no abuse check to trip.
+Why this shape: an integration cannot hold a Proton login unless it runs Proton's CLI, and on a container
+install that binary could not be started for reasons the log never explained (`FileNotFoundError` on a path
+that existed). The app already signs in correctly, through Proton's own page, in its own image. So the app
+owns the session and this integration owns the backup location: Home Assistant lists it, writes to it, and
+restores from it, while the Proton password never comes near Home Assistant.
 
-One subtlety worth writing down: the CLI does **not** exit when sign-in succeeds; it keeps event
-subscriptions running. Measured, not assumed. So success is detected from its own line, and the process is
-ended afterwards.
+The only thing asked here is the pairing code the app displays. It is not a Proton credential and it can be
+replaced by deleting the app's /data/api_token.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
-from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CONF_FOLDER,
-    CONF_RCLONE_BIN,
-    CONF_RCLONE_CONF,
+    CONF_SIDECAR_TOKEN,
+    CONF_SIDECAR_URL,
     CONF_TRANSPORT,
-    DEFAULT_FOLDER,
     DOMAIN,
-    STORAGE_SUBDIR,
-    TRANSPORT_CLI,
+    TRANSPORT_SIDECAR,
 )
-from .pcli import Cli, CliError, async_prepare_cli
-from .rclone import ensure_private_dir
+from .sidecar import Sidecar, SidecarError
 
 _LOGGER = logging.getLogger(__name__)
 
-LOGIN_TIMEOUT = 180
+#: Container names Home Assistant gives the app, most likely first. The real slug on this install is
+#: 46571ea0_proton_drive_backup, so that shape comes first; the others cover a different repository hash.
+CANDIDATES = (
+    "http://46571ea0-proton-drive-backup:8099",
+    "http://local-proton-drive-backup:8099",
+    "http://proton-drive-backup:8099",
+    "http://proton_drive_backup:8099",
+    "http://127.0.0.1:8099",
+)
+
+STEP_USER_SCHEMA = vol.Schema({vol.Required(CONF_SIDECAR_TOKEN): str})
 
 
-async def _prepare(hass: HomeAssistant) -> tuple[Cli, Path]:
-    base = Path(hass.config.path(STORAGE_SUBDIR))
-    ensure_private_dir(base)
+async def _pair(hass: Any, token: str) -> tuple[str, dict[str, Any]]:
+    """Find the app and prove the code is accepted."""
     session = async_get_clientsession(hass)
-    binary = await async_prepare_cli(session, hass, base)
-    return Cli(binary, base), binary
+    last: Exception | None = None
+    for base in CANDIDATES:
+        sidecar = Sidecar(session, base, token)
+        try:
+            health = await sidecar.health()
+        except (SidecarError, OSError) as ex:
+            last = ex
+            continue
+        if health.get("name") != "proton_drive_backup":
+            continue
+        await sidecar.list_files()
+        return base, health
+    raise SidecarError(f"no Proton Drive Backup app answered ({last})")
 
 
 class ProtonBackupConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Sign in once; afterwards Home Assistant owns the backups and Proton owns the bytes."""
+    """One entry per paired app."""
 
-    VERSION = 4
+    VERSION = 5
 
-    def __init__(self) -> None:
-        self._proc: asyncio.subprocess.Process | None = None
-        self._url: str | None = None
-        self._log: list[str] = []
-        self._cli: Cli | None = None
-        self._binary: Path | None = None
-
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Start Proton's sign-in, then wait for it on the same form."""
-        if user_input is not None and self._url is not None:
-            return await self.async_step_approve()
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-        try:
-            self._cli, self._binary = await _prepare(self.hass)
-        except CliError as ex:
-            _LOGGER.error("cannot prepare the Proton CLI: %s", ex)
-            return self.async_show_form(
-                step_id="user",
-                data_schema=vol.Schema({}),
-                errors={"base": "cli"},
-                description_placeholders={"detail": str(ex)[:300]},
-            )
+        placeholders: dict[str, str] = {}
 
-        assert self._cli is not None
-        if self._proc is not None and self._proc.returncode is None:
-            # already started: re-show the address rather than open a second sign-in
-            return self.async_show_form(
-                step_id="user",
-                data_schema=vol.Schema({}),
-                description_placeholders={"url": self._url or "", "log": "\n".join(self._log[-6:])},
-            )
-        proc = await asyncio.create_subprocess_exec(
-            str(self._binary),
-            "auth",
-            "login",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=self._cli._env,
-        )
-        self._proc = proc
-        assert proc.stdout is not None
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and self._url is None:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            text = line.decode(errors="replace").rstrip()
-            self._log.append(text)
-            for token in text.split():
-                if token.startswith("https://"):
-                    self._url = token
-                    break
+        if user_input is not None:
+            token = user_input[CONF_SIDECAR_TOKEN].strip()
+            try:
+                base, health = await _pair(self.hass, token)
+            except SidecarError as ex:
+                _LOGGER.error("pairing failed: %s", ex)
+                errors["base"] = "pairing"
+                placeholders["detail"] = str(ex)[:300]
+            else:
+                await self.async_set_unique_id(base)
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=f"Proton Drive ({health.get('folder', 'HomeAssistant')})",
+                    data={
+                        CONF_TRANSPORT: TRANSPORT_SIDECAR,
+                        CONF_SIDECAR_URL: base,
+                        CONF_SIDECAR_TOKEN: token,
+                        CONF_FOLDER: str(health.get("folder", "HomeAssistant")),
+                    },
+                )
 
-        if self._url is None:
-            errors["base"] = "no_url"
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema({}),
+            data_schema=STEP_USER_SCHEMA,
             errors=errors,
-            description_placeholders={
-                "url": self._url or "(Proton did not print an address)",
-                "log": "\n".join(self._log[-6:]),
-            },
+            description_placeholders=placeholders or None,
         )
-
-    async def async_step_approve(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Wait for Proton to confirm, then create the entry."""
-        assert self._proc is not None and self._cli is not None
-        assert self._proc.stdout is not None
-
-        done = False
-        deadline = time.monotonic() + LOGIN_TIMEOUT
-        while time.monotonic() < deadline and not done:
-            try:
-                line = await asyncio.wait_for(self._proc.stdout.readline(), 5)
-            except TimeoutError:
-                continue
-            if not line:
-                break
-            text = line.decode(errors="replace").rstrip()
-            self._log.append(text)
-            if "Authentication successful" in text:
-                done = True
-                break
-
-        if not done:
-            return self.async_show_form(
-                step_id="user",
-                data_schema=vol.Schema({}),
-                errors={"base": "login"},
-                description_placeholders={
-                    "url": self._url or "",
-                    "log": "\n".join(self._log[-6:]),
-                },
-            )
-
-        # The CLI keeps running after success; end it, then prove the session works.
-        try:
-            self._proc.terminate()
-            await asyncio.wait_for(self._proc.wait(), 10)
-        except (TimeoutError, ProcessLookupError):
-            pass
-
-        try:
-            await self._cli.list_files(f"/my-files/{DEFAULT_FOLDER}")
-        except CliError as ex:
-            # Reported as a failure rather than a warning: an entry created on an unproved session is a
-            # backup location that silently fails at 03:00.
-            _LOGGER.error("sign-in was reported successful but the folder could not be read: %s", ex)
-            return self.async_show_form(
-                step_id="user",
-                data_schema=vol.Schema({}),
-                errors={"base": "not_verified"},
-                description_placeholders={"url": self._url or "", "log": f"{ex}"[:300]},
-            )
-
-        assert self._binary is not None
-        await self.async_set_unique_id(str(self._binary.parent))
-        self._abort_if_unique_id_configured()
-        return self.async_create_entry(
-            title=f"Proton Drive ({DEFAULT_FOLDER})",
-            data={
-                CONF_TRANSPORT: TRANSPORT_CLI,
-                CONF_FOLDER: DEFAULT_FOLDER,
-                CONF_RCLONE_BIN: str(self._binary),
-                CONF_RCLONE_CONF: str(self._binary.parent),
-            },
-        )
-
-    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
-        """Proton sessions expire; start the same sign-in again rather than fail at 03:00."""
-        return await self.async_step_user()

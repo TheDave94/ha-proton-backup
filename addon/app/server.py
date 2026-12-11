@@ -312,6 +312,14 @@ PAGE = """<!doctype html>
  </section>
 
  <section class="card">
+  <h2>Home Assistant integration</h2>
+  <p class="muted">Add <b>Proton Drive Backup</b> in Home Assistant (Marketplace or HACS), then paste this
+  code when it asks. That makes Proton a backup location in Home Assistant while this app keeps the Proton
+  session.</p>
+  <p><code>{pairing}</code></p>
+ </section>
+
+ <section class="card">
   <h2>Restoring</h2>
   <p>Restores are done by Home Assistant itself: <b>Settings &rarr; System &rarr; Backups</b>, choose the
   copy, restore. This page never deletes a Home Assistant backup, only copies it has already uploaded.</p>
@@ -410,6 +418,7 @@ def render(message: str = "", base: str = "") -> bytes:
         state_detail=detail,
         backup_action=backup_action,
         file_list=listing,
+        pairing=api_token(),
         folder_path=f"Folder: <code>/my-files/{FOLDER}</code>",
         version=os.environ.get("ADDON_VERSION", "0.1.7"),
     ).encode()

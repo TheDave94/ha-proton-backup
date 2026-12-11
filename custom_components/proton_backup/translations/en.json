@@ -2,19 +2,21 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect Proton Drive",
-        "description": "Open this address in a new tab and approve the sign-in for Proton Drive.\n\n{url}\n\nProton has no app passwords, so this is Proton's own sign-in page. Your password is never entered into Home Assistant; only the session is kept. When Proton has confirmed, press Submit.\n\n{log}",
-        "data": {}
+        "title": "Connect to Proton Drive Backup",
+        "description": "In the Proton Drive Backup app, copy the code shown under \"Home Assistant integration\" and paste it here. The app holds your Proton session, so Home Assistant never stores your password.",
+        "data": {
+          "sidecar_token": "Pairing code"
+        },
+        "data_description": {
+          "sidecar_token": "The code on the app's page. Delete /data/api_token in the app to replace it."
+        }
       }
     },
     "error": {
-      "cli": "Proton's command-line tool could not be prepared: {detail}",
-      "no_url": "Proton did not print a sign-in address. The output is above this message.",
-      "login": "Proton has not confirmed the sign-in yet. Approve it in the browser, then press Submit again.",
-      "not_verified": "Proton reported the sign-in as complete, but the backup folder could not be opened: {log}"
+      "pairing": "Could not reach the app with that code: {detail}"
     },
     "abort": {
-      "already_configured": "This Proton account is already a backup location."
+      "already_configured": "This app is already a backup location."
     }
   }
 }
