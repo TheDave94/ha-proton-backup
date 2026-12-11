@@ -247,90 +247,171 @@ SCRIPT = """<script>
 })();
 </script>"""
 
-PAGE = """<!doctype html><meta charset=utf-8><title>Proton Drive Backup</title>
+PAGE = """<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proton Drive Backup</title>
 <style>
- body{{font:16px system-ui;margin:0;background:#111;color:#eee}}
- main{{max-width:44rem;margin:0 auto;padding:1.5rem}}
- h1{{font-size:1.3rem;font-weight:600}}
- button{{font:inherit;padding:.6rem 1rem;border-radius:.5rem;border:0;background:#6d4aff;color:#fff;cursor:pointer}}
- button.ghost{{background:#2a2a33}}
- .card{{background:#1b1b21;border-radius:.75rem;padding:1rem;margin:1rem 0}}
- .ok{{color:#5bd67f}} .bad{{color:#ff7a7a}} code{{background:#000;padding:.1rem .3rem;border-radius:.25rem}}
- a{{color:#a99bff}} li{{margin:.25rem 0}} .muted{{color:#999;font-size:.9rem}}
-</style><main>
-<h1>Proton Drive Backup</h1>
-<div class=card>
- <p>Sign-in: <b class="{state_class}">{state}</b></p>
- {login_block}
- <p class=muted>Proton has no app passwords for Drive, so this app signs in the way Proton intends:
- through their own CLI and a browser. Your password never reaches Home Assistant or this page.</p>
-</div>
-<div class=card>
- <p>Pairing code for the Home Assistant integration</p>
- <p><code>{pairing}</code></p>
- <p class=muted>Add the <i>Proton Drive Backup</i> integration in Home Assistant and paste this code. It
- binds Home Assistant to this app so Proton can appear as a backup location, while this app keeps the Proton
- session. It is not your Proton password and can be replaced by deleting <code>/data/api_token</code>.</p>
-</div>
-<div class=card>
- <p>Backups in Proton: <b>{count}</b></p>
- {file_list}
- <form method=post action="backup"><button>Back up now</button></form>
- <p class=muted>Home Assistant keeps its own schedule; this button is for the first copy and for proof.</p>
-</div>
-<div class=card>
- <p>Home Assistant backups: <b>{ha_count}</b></p>
- <p class=muted>Restore from Settings &rarr; System &rarr; Backups. This app never deletes a Home Assistant backup.</p>
-</div>
-{message}
-</main>"""
+ :root {{ color-scheme: light dark; --bg:#0f1116; --card:#1a1d24; --ink:#e9ecf1; --muted:#9aa3b2;
+          --line:#2a2f3a; --brand:#6d4aff; --ok:#3fbf6f; --warn:#e0a33e; --bad:#e5675f; }}
+ @media (prefers-color-scheme: light) {{ :root {{ --bg:#f6f7fb; --card:#fff; --ink:#14161b;
+          --muted:#5d6572; --line:#e3e6ee; }} }}
+ * {{ box-sizing:border-box; }}
+ body {{ margin:0; background:var(--bg); color:var(--ink);
+         font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }}
+ main {{ max-width:46rem; margin:0 auto; padding:2rem 1.25rem 3rem; }}
+ h1 {{ font-size:1.35rem; margin:0 0 .25rem; letter-spacing:-.01em; }}
+ .sub {{ color:var(--muted); margin:0 0 1.75rem; }}
+ .card {{ background:var(--card); border:1px solid var(--line); border-radius:.85rem;
+          padding:1.25rem; margin:0 0 1rem; }}
+ .row {{ display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; }}
+ h2 {{ font-size:.8rem; text-transform:uppercase; letter-spacing:.08em; color:var(--muted);
+       margin:0 0 .75rem; font-weight:600; }}
+ p {{ margin:.35rem 0; }}
+ .muted {{ color:var(--muted); }}
+ .pill {{ display:inline-flex; align-items:center; gap:.45rem; font-weight:600; font-size:.9rem; }}
+ .dot {{ width:.55rem; height:.55rem; border-radius:50%; background:var(--muted); }}
+ .dot.ok {{ background:var(--ok); }} .dot.wait {{ background:var(--warn); }}
+ .dot.bad {{ background:var(--bad); }}
+ button {{ font:inherit; font-weight:600; padding:.62rem 1.05rem; border-radius:.6rem;
+           border:1px solid transparent; background:var(--brand); color:#fff; cursor:pointer; }}
+ button.secondary {{ background:transparent; color:var(--ink); border-color:var(--line); }}
+ a {{ color:var(--brand); }}
+ code {{ background:rgba(127,127,127,.15); padding:.1rem .35rem; border-radius:.3rem; font-size:.92em; }}
+ pre {{ background:rgba(127,127,127,.12); padding:.75rem; border-radius:.5rem; overflow:auto;
+        font-size:.82rem; max-height:12rem; }}
+ ul {{ margin:.5rem 0 0; padding-left:1.1rem; }}
+ li {{ margin:.3rem 0; }}
+ .files li {{ display:flex; justify-content:space-between; gap:1rem; align-items:baseline; }}
+ .fn {{ overflow-wrap:anywhere; }}
+ .err {{ border-left:3px solid var(--bad); padding-left:.8rem; }}
+ footer {{ color:var(--muted); font-size:.82rem; margin-top:1.5rem; }}
+</style>
+<main>
+ <h1>Proton Drive Backup</h1>
+ <p class="sub">Keeps copies of your Home Assistant backups in Proton Drive.</p>
+
+ <section class="card">
+  <div class="row">
+   <div>
+    <h2>Proton account</h2>
+    <p class="pill"><span class="dot {dot}"></span>{state_word}</p>
+    <p class="muted">{state_hint}</p>
+   </div>
+   {primary_action}
+  </div>
+  {state_detail}
+ </section>
+
+ <section class="card">
+  <div class="row">
+   <div><h2>Copies in Proton Drive</h2><p class="muted">{folder_path}</p></div>
+   {backup_action}
+  </div>
+  {file_list}
+ </section>
+
+ <section class="card">
+  <h2>Restoring</h2>
+  <p>Restores are done by Home Assistant itself: <b>Settings &rarr; System &rarr; Backups</b>, choose the
+  copy, restore. This page never deletes a Home Assistant backup, only copies it has already uploaded.</p>
+ </section>
+
+ <footer>Proton Drive Backup {version} &middot; the Proton session is stored on this app's own data
+ volume, so Home Assistant never holds your password.</footer>
+</main>
+</html>"""
 
 
 def name_for(item: dict) -> str:
-    """URL-safe file name for the per-file links (no quoting games inside the template)."""
+    """URL-safe file name for the per-file links."""
     return str(item["name"]).replace(" ", "%20")
 
 
 def render(message: str = "", base: str = "") -> bytes:
+    """One page, four states, and each state says something different.
+
+    The first version used the same wording whether or not you were signed in, which reads as broken to
+    someone who has just finished signing in. Every element here is chosen per state: status word, hint,
+    action and detail.
+    """
     authed = signed_in()
     files = proton_files() if authed else []
-    listing = "".join(
-        f"<li><code>{f['name']}</code> <span class=muted>{f['size']} B {f['modified']}</span> "
-        f"<a href=\"delete/{name_for(f)}\" onclick=\"return confirm('Remove from Proton only?')\">remove</a></li>"
-        for f in files
-    )
-    login_block = '<form method="post" action="login" id="loginform"><button>Sign in to Proton</button></form>' + SCRIPT
-    if LOGIN["state"] == "awaiting-browser" and LOGIN["url"]:
-        login_block = (
-            "<p>Proton&rsquo;s sign-in page:</p>"
+    state = str(LOGIN["state"])
+    tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
+
+    if authed:
+        dot, state_word = "ok", "Connected"
+        state_hint = "Your Proton account is signed in. Copies made here go straight to your Drive."
+        primary, detail = "", ""
+    elif state in {"starting", "awaiting-browser"}:
+        dot, state_word = "wait", "Waiting for Proton"
+        state_hint = (
+            "A Proton sign-in page is open in another tab. Approve it there; this page updates itself "
+            "when Proton confirms."
+        )
+        primary = ""
+        detail = (
             f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
-            f"{LOGIN['url']}</a></p>"
+            "Open the sign-in page again</a></p>"
+            if LOGIN["url"]
+            else "<p class=\"muted\">Asking Proton for a sign-in page&hellip;</p>"
+        ) + (f"<pre>{tail}</pre>" if tail else "")
+    elif state in {"exited", "error"}:
+        dot, state_word = "bad", "Not connected"
+        state_hint = "The last sign-in did not finish, so nothing can be uploaded yet."
+        primary = "<form method=\"post\" action=\"login\"><button>Try signing in again</button></form>"
+        link = (
+            f"<p>Sign-in page: <a href=\"{LOGIN['url']}\" target=\"_blank\" "
+            f"rel=\"noopener noreferrer\">{LOGIN['url']}</a></p>"
+            if LOGIN["url"]
+            else ""
         )
-    elif LOGIN["state"] == "exited":
-        tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
-        login_block = (
-            "<p class=bad>Proton's sign-in did not confirm. Open the address and approve it, then try again:</p>"
-            + (f"<p><a href=\"{LOGIN['url']}\" target=\"_blank\" rel=\"noopener noreferrer\">"
-               f"{LOGIN['url']}</a></p>" if LOGIN["url"] else "")
-            + (f"<pre>{tail}</pre>" if tail else "")
-            + "<form method=\"post\" action=\"login\"><button>Try again</button></form>"
+        error = str(LOGIN.get("error") or "")
+        detail = f"<div class=\"err\">{link}{f'<pre>{error}</pre>' if error else ''}</div>" if (link or error) else ""
+    else:
+        dot, state_word = "", "Not connected"
+        state_hint = (
+            "Sign in once. Proton opens its own page for that, so your password never reaches this app or "
+            "Home Assistant."
         )
-    elif LOGIN["state"] in {"starting", "awaiting-browser"}:
-        tail = "\n".join(LOGIN.get("log", []))  # type: ignore[arg-type]
-        login_block = (
-            "<p class=muted>waiting for Proton&rsquo;s sign-in page&hellip;</p>"
-            + (f"<pre>{tail}</pre>" if tail else "")
+        primary = (
+            "<form method=\"post\" action=\"login\" id=\"loginform\">"
+            "<button>Sign in to Proton</button></form>" + SCRIPT
         )
+        detail = ""
+
+    backup_action = (
+        "<form method=\"post\" action=\"backup\"><button>Back up now</button></form>"
+        if authed
+        else "<button class=\"secondary\" disabled title=\"Sign in first\">Back up now</button>"
+    )
+
+    if files:
+        listing = "<ul class=\"files\">" + "".join(
+            f"<li><span class=\"fn\"><code>{name_for(f)}</code></span>"
+            f"<span class=\"muted\">{f['size']} B</span>"
+            f"<a href=\"delete/{name_for(f)}\" "
+            f"onclick=\"return confirm('Remove this copy from Proton Drive only?')\">remove</a></li>"
+            for f in files
+        ) + "</ul>"
+    elif authed:
+        listing = (
+            "<p class=\"muted\">No copies yet. <b>Back up now</b> makes the first one.</p>"
+        )
+    else:
+        listing = "<p class=\"muted\">Nothing to show until the account is connected.</p>"
+
     return PAGE.format(
-        base=base,
-        state="signed in" if authed else LOGIN["state"],
-        state_class="ok" if authed else "bad",
-        login_block="" if authed else login_block,
-        pairing=api_token(),
-        count=len(files),
-        file_list=f"<ul>{listing}</ul>" if listing else "<p class=muted>nothing yet</p>",
-        ha_count=len(ha_backups()),
-        message=f"<div class=card>{message}</div>" if message else "",
+        dot=dot,
+        state_word=state_word,
+        state_hint=state_hint,
+        primary_action=primary,
+        state_detail=detail,
+        backup_action=backup_action,
+        file_list=listing,
+        folder_path=f"Folder: <code>/my-files/{FOLDER}</code>",
+        version=os.environ.get("ADDON_VERSION", "0.1.7"),
     ).encode()
 
 
