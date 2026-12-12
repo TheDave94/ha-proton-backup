@@ -360,15 +360,45 @@ def proton_files() -> list[dict]:
     except json.JSONDecodeError:
         return []
     items = data if isinstance(data, list) else data.get("files", data.get("children", []))
-    return [
-        {
-            "name": _unwrap(item.get("name")) or str(_unwrap(item.get("path", ""))).split("/")[-1],
-            "size": _unwrap(item.get("size", 0)),
-            "modified": _unwrap(item.get("modifiedTime") or item.get("modificationTime") or ""),
-        }
-        for item in items
-        if not item.get("isFolder")
-    ]
+    files = []
+    unknown = 0
+    for item in items:
+        if item.get("isFolder"):
+            continue
+        size = _file_size(item)
+        if size is None:
+            unknown += 1
+            size = 0
+        files.append(
+            {
+                "name": _unwrap(item.get("name")) or str(_unwrap(item.get("path", ""))).split("/")[-1],
+                "size": size,
+                "modified": _unwrap(item.get("modifiedTime") or item.get("modificationTime") or ""),
+            }
+        )
+    if unknown:
+        # The panel showed every copy as 0 B because the CLI names the field something other than `size`.
+        # Saying so once per listing beats a page that quietly claims the backups are empty.
+        sample = sorted({k for item in items for k in item})[:14]
+        print(f"proton-backup: {unknown} file(s) had no recognisable size field; keys seen: {sample}", flush=True)
+    return files
+
+
+def _file_size(item: dict) -> int | None:
+    """The byte count of a listed node, whatever the CLI calls it.
+
+    Proton's node objects carry the size under more than one name depending on the SDK version and node
+    type; the listing used to read `size` only, which is why the panel reported 0 B for every archive.
+    """
+    for key in ("size", "fileSize", "sizeBytes", "claimedSize", "totalStorageSize", "storageSize"):
+        raw = _unwrap(item.get(key))
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, (int, float)) and raw >= 0:
+            return int(raw)
+        if isinstance(raw, str) and raw.isdigit():
+            return int(raw)
+    return None
 
 
 def supervisor(path: str, method: str = "GET", body: dict | None = None) -> tuple[int, bytes]:
